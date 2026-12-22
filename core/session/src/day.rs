@@ -24,7 +24,7 @@ static DAILY_DEPTH: AtomicU32 = AtomicU32::new(0);
 /// Callbacks wired once by `app` so `session::day` stays a leaf module without
 /// depending on `render`, `capabilities`, or `session::transition`.
 pub struct DayHooks {
-    pub on_begin: fn(),
+    pub on_begin: fn(&Call),
     pub on_end: fn(&Call),
 }
 
@@ -39,10 +39,10 @@ pub fn in_day() -> bool {
     DAILY_DEPTH.load(Ordering::Acquire) != 0
 }
 
-fn daily_before(_call: &mut Call) {
+fn daily_before(call: &mut Call) {
     DAILY_DEPTH.fetch_add(1, Ordering::AcqRel);
     if let Some(h) = HOOKS.get() {
-        (h.on_begin)();
+        (h.on_begin)(call);
     }
 }
 

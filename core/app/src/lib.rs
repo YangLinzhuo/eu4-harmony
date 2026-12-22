@@ -25,6 +25,7 @@ static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap
 
 #[cfg(test)]
 mod dag_test;
+mod perf_bridge;
 #[cfg(test)]
 mod points_audit_test;
 mod proxy;
@@ -176,6 +177,7 @@ fn wire_all() {
             }
             Happening::CampaignChanges => {
                 render::drawing::quiesce_for_transition();
+                perf_bridge::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
@@ -185,6 +187,7 @@ fn wire_all() {
                 capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
+                perf_bridge::on_world_reset();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -194,6 +197,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                perf_bridge::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();
@@ -210,6 +214,7 @@ fn wire_all() {
         // `CApplication::Restart` destroys the SDL window before spawning the
         // replacement `eu4.exe`, so detach our subclass first and flush final
         // checkpoints before releasing log leases for the new process.
+        perf_bridge::shutdown(true);
         let _ = render::window_input::detach();
         base::log::checkpoint_for_shutdown();
         lua::close_logs();
@@ -221,11 +226,13 @@ fn wire_all() {
         wait_background_save: speed::wait_background_save,
     });
     session::day::set_hooks(session::day::DayHooks {
-        on_begin: || {
+        on_begin: |call| {
             capabilities::game::signals::day_begins();
             render::drawing::day_begins();
+            perf_bridge::on_daily_begin(call.arg(0) as u64);
         },
         on_end: |call| {
+            perf_bridge::on_daily_end(call.arg(0) as u64);
             session::transition::day_ran();
             if !call.faulted() {
                 capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim, render::drawing::has_deferred_events);
@@ -256,7 +263,7 @@ unsafe fn before_any_present(device: Option<*mut std::ffi::c_void>, frame: Optio
     });
 }
 
-fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
+fn start(m: memory::Memory, game_dir: &std::path::Path) -> std::result::Result<String, Failure> {
     let baseline = baseline::recognize(&m).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Baseline))?;
     icu::load().map_err(|reason| {
         if icu::is_missing_system_icu(&reason) {
@@ -277,12 +284,14 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
         game_shares_ai_draws: switches.game_shares_ai_draws,
     });
     let (game_paths, checked) = dev::speed_switches();
-    speed_registry::init(game_paths, checked)?;
+    let merged_game_paths = perf_bridge::merge_game_paths(game_paths, perf_bridge::coexist_game_paths(game_dir));
+    speed_registry::init(&merged_game_paths, checked)?;
     dev::validate_speed_plan(native::speed_up::game_path(&render::drawing::SPEED_UP))?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
     speed::on_after_install();
     dev::after_install();
+    perf_bridge::init_after_harmony_install(game_dir, m.base);
     Ok(format!("baseline {baseline}: {} dependency points match; {} hooks, {} writes", installed.checked, installed.hooks, installed.writes))
 }
 
@@ -321,6 +330,7 @@ fn bootstrap() -> std::result::Result<(), Failure> {
     log!("eu4-harmony core {}{} bootstrap in {}", paths::version_identity(), build(), game_dir.display());
     base::switches::read(cfg!(feature = "dev-test-games"));
     let found = proxy::interface(&game_dir);
+    let game_dir_for_start = game_dir.clone();
     base::set_game_dir(game_dir);
     log!("proxy interface: {}", found.map_or_else(|| "no proxy in the game folder".to_string(), |i| i.to_string()));
     proxy::check(found).map_err(|reason| Failure {
@@ -331,7 +341,7 @@ fn bootstrap() -> std::result::Result<(), Failure> {
     })?;
     let m = memory::Memory { base: unsafe { GetModuleHandleW(std::ptr::null()) } as usize };
     native::set_memory(m);
-    let summary = start(m)?;
+    let summary = start(m, &game_dir_for_start)?;
     base::power::opt_out_of_throttling();
     log!("startup: {summary}");
     log!("memory at startup: {}", heap::summary());
@@ -412,6 +422,9 @@ fn report_header(game_dir: Option<&std::path::Path>) {
         report::line(line);
     }
     for line in native::speed_up::report_lines() {
+        report::line(line);
+    }
+    if let Some(line) = perf_bridge::status_line() {
         report::line(line);
     }
 }
