@@ -146,6 +146,7 @@ impl ShutdownTargets for LiveTargets {
         eu4_harmony_core_tweaks::sound::begin_shutdown();
     }
     fn begin_speed_shutdown(&mut self) {
+        super::perf_bridge::shutdown(true);
         eu4_harmony_core_speed::begin_shutdown();
     }
     fn release_d3d9_overlays_and_caches(&mut self) {

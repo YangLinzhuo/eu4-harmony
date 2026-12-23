@@ -1,16 +1,14 @@
 //! Speed-up descriptors, switch validation, point-plan assembly, and answer
 //! comparison (`ADR speed-ups-preserve-game-answers`).
 //!
-//! In a player build (`not(feature = "dev")`), [`game_path`] and [`checked`]
-//! compile to constant `false`, eliminating hot-path registry lookups.
-//! In a developer build (`feature = "dev"`), [`init`] validates `dev.toml`'s
-//! `game-paths` and `checked` lists once at startup against the composed
-//! speed-up groups and installs the resolved [`SpeedUpPlan`].
+//! [`game_path`] uses a single relaxed atomic guard (`HAS_GAME_PATHS`) so both
+//! developer `dev.toml` switches and player coexistence exclusions (such as
+//! yielding `trigger-switch` to `eu4_perf_accel.dll`) work in every build with
+//! negligible hot-path cost. In a player build (`not(feature = "dev")`),
+//! [`checked`] compiles to constant `false`.
 use super::points::Point;
 use eu4_harmony_core_base::Result;
-#[cfg(feature = "dev")]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// Monotonic sequence bumped whenever game state observable by UI may have
@@ -175,7 +173,6 @@ fn selected_names(list: &[&'static SpeedUp], mask: &[bool]) -> Vec<&'static str>
 }
 
 static PLAN: OnceLock<SpeedUpPlan> = OnceLock::new();
-#[cfg(feature = "dev")]
 static HAS_GAME_PATHS: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "dev")]
 static HAS_CHECKED: AtomicBool = AtomicBool::new(false);
@@ -184,14 +181,13 @@ static HAS_CHECKED: AtomicBool = AtomicBool::new(false);
 /// active plan once at startup.
 pub fn init(groups: &[&[&'static SpeedUp]], game_paths: &[String], checked: &[String]) -> Result<()> {
     let plan = SpeedUpPlan::from_groups(groups, game_paths, checked)?;
+    let any_gp = plan.any_game_path;
     #[cfg(feature = "dev")]
-    let (any_gp, any_chk) = (plan.any_game_path, plan.any_checked);
+    let any_chk = plan.any_checked;
     if PLAN.set(plan).is_ok() {
+        HAS_GAME_PATHS.store(any_gp, Ordering::Release);
         #[cfg(feature = "dev")]
-        {
-            HAS_GAME_PATHS.store(any_gp, Ordering::Release);
-            HAS_CHECKED.store(any_chk, Ordering::Release);
-        }
+        HAS_CHECKED.store(any_chk, Ordering::Release);
     }
     Ok(())
 }
@@ -232,19 +228,12 @@ fn resolve_mask(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(
 
 /// Whether the speed-up is left to the game, which its points then are:
 /// asked by code of it the game may reach without them.
-#[cfg(feature = "dev")]
 #[inline]
 pub fn game_path(speed_up: &SpeedUp) -> bool {
     if !HAS_GAME_PATHS.load(Ordering::Relaxed) {
         return false;
     }
     PLAN.get().is_some_and(|p| p.is_game_path(speed_up))
-}
-
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub const fn game_path(_speed_up: &SpeedUp) -> bool {
-    false
 }
 
 /// Whether what the speed-up answers is checked against the game's answer.
