@@ -1,0 +1,35 @@
+name: Fork Player Package
+
+on:
+  push:
+    branches: ['feat/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fork-package-player
+      - name: Build and pack player packages
+        run: cargo run --release --locked -p xtask -- release --out target/dist --no-workshop
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eu4-harmony-player-packages
+          path: target/dist/*.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
