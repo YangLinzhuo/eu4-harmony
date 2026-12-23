@@ -116,6 +116,7 @@ fn after_graphics_init(call: &mut Call) {
     }
     let m = call.memory();
     let graphics = call.arg(0);
+    crate::hd_textures::set_graphics_context(graphics);
     let interval = m.ptr(graphics + GRAPHICS_RENDERER).ok().filter(|&r| r != 0).and_then(|r| m.u32(r + RENDERER_PRESENTATION_INTERVAL).ok());
     if let Some(interval) = interval {
         let enabled = interval != D3DPRESENT_INTERVAL_IMMEDIATE;

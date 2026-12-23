@@ -10,7 +10,7 @@ use super::sim::SimCrossing;
 use super::{drawing_on, on_sim_work, sim_holds, GATE};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::Renderer;
+use eu4_harmony_core_native::objects::{Renderer, TextureManager};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -297,13 +297,6 @@ const SDL_AUDIO_DEVICE_MIXER_LOCK: usize = 0xf0;
 /// graphics, the renderer table, or any Harmony crossing, so it is a strict
 /// leaf lock exempt from `LOCK_ORDER`.
 use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as PHYSFS_LOCK;
-/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding the texture
-/// manager (`0x16c40b0`, `0x16c35b0`, `0x16c3f10`, `0x16c4220`;
-/// `docs/game/interface/font-textures.md`). Because the critical section itself
-/// lives on the heap (outside the `eu4.exe` image), [`reset_lock_order`] must
-/// explicitly preserve and seed `*TEXTURE_MANAGER_LOCK` rather than relying on
-/// image-range retention alone.
-const TEXTURE_MANAGER_LOCK: usize = 0x242b818;
 /// Pointer to the heap-allocated `CRITICAL_SECTION` guarding `CShaderCache`
 /// (`0x16c6240`, `0x16c6a50`, `0x16c6df0`).
 const SHADER_CACHE_LOCK: usize = 0x242b820;
@@ -386,7 +379,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1a5f504, "48 83 ec 28 e8 43 db 00 00 48 8d 0d bc d8 8d 00 48 83 c4 28 48 ff 25 31 72 10 00", "lock-zero EnterCriticalSection")
             .uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x1a5f520, "48 8d 0d a9 d8 8d 00 48 ff 25 2a 72 10 00", "lock-zero LeaveCriticalSection").uses(&[STREAM_LOCALE_LOCK]),
-        Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
         Point::keep(0x16c627d, "48 8b 0d 9c 55 d6 00 ff 15 c6 04 4a 00", "shader cache lock EnterCriticalSection").uses(&[SHADER_CACHE_LOCK]),
         Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
         Point::keep(0x1741cb0, "ff c9 83 f9 10 73 19 8b c1 48 8d 0d 50 2e bf 00 48 8b 0c c1", "SDL audio device table lookup")
@@ -747,7 +739,7 @@ fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 2] {
     };
     static TEX_REPORTED: AtomicBool = AtomicBool::new(false);
     static SHADER_REPORTED: AtomicBool = AtomicBool::new(false);
-    [read(TEXTURE_MANAGER_LOCK, "TEXTURE_MANAGER_LOCK", &TEX_REPORTED), read(SHADER_CACHE_LOCK, "SHADER_CACHE_LOCK", &SHADER_REPORTED)]
+    [read(TextureManager::LOCK, "TextureManager::LOCK", &TEX_REPORTED), read(SHADER_CACHE_LOCK, "SHADER_CACHE_LOCK", &SHADER_REPORTED)]
 }
 
 fn refresh_exempt_heap_locks(m: &eu4_harmony_core_native::memory::Memory) {

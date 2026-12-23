@@ -85,7 +85,10 @@ fn wire_all() {
     native::physfs::set_init_hook(deferred_init);
     render::wire(render::RenderHooks {
         frame: render::FrameHooks {
-            grow_font_pages: || base::guarded("font pages", text::unicode::grow_pages),
+            grow_font_pages: || {
+                base::guarded("font pages", text::unicode::grow_pages);
+                base::guarded("hd textures", render::hd_textures::sync_pending);
+            },
             main_frame_done: || {
                 base::guarded("safe point", safe_point::presented);
                 base::guarded("text costs", text::unicode::log_costs_when_due);
@@ -123,13 +126,18 @@ fn wire_all() {
     speed::set_hooks(speed::SpeedHooks {
         install_high_glyphs: text::unicode::install_preparsed_font_glyphs,
         verify_high_glyphs: text::unicode::verify_preparsed_font_glyphs,
-        before_main_menu: || base::guarded("font pages", text::unicode::drain_pending_own_pages),
+        before_main_menu: || {
+            base::guarded("font pages", text::unicode::drain_pending_own_pages);
+            render::hd_textures::mark_dirty();
+            base::guarded("hd textures", render::hd_textures::sync_pending);
+        },
     });
     text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
             base::guarded("font pages", text::unicode::grow_pages);
+            base::guarded("hd textures", render::hd_textures::sync_pending);
             base::guarded("game settings vsync sync", render::vsync::flush_game_settings_save);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);

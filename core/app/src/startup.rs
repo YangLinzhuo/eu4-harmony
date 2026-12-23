@@ -146,10 +146,14 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let language = lang::decide(&user_dir, chosen.language);
     log!("settings: {chosen:?}");
     speed::configure_folders(&game_dir, &user_dir);
+    eu4_harmony_core_render::hd_textures::init(&game_dir, &user_dir);
     eu4_harmony_core_tweaks::sound::set_folder(&user_dir);
     tell_missing_fonts(&chosen);
     let found = Found { user_dir: &user_dir, test_game: pipe::test_game().map(|game| (game.to_string(), pipe::name())), language, installed };
     for line in found.lines() {
+        report::line(line);
+    }
+    if let Some(line) = eu4_harmony_core_render::hd_textures::status_line() {
         report::line(line);
     }
     // Remote control is opt-in (ADR remote-control-is-opt-in): enabled in
@@ -179,6 +183,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
         log!("ui: {note}");
     }
     unicode::plan(&mut plan);
+    eu4_harmony_core_render::hd_textures::plan(&mut plan);
     log!("splice plan ready: {} mod element(s), {} button slot(s)", plan.elements.len(), plan.slots);
     let notes: Vec<String> = discovery_notes
         .iter()

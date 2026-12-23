@@ -111,6 +111,7 @@ impl PhaseClock {
 /// `before_reset` (device loss/reset) and shutdown teardown.
 pub(crate) fn release_d3d9_overlays_and_caches() {
     eu4_harmony_core_framework_ui::device_reset();
+    eu4_harmony_core_render::hd_textures::on_device_reset();
     eu4_harmony_core_speed::on_device_reset();
     eu4_harmony_core_text::unicode::on_device_reset();
 }
@@ -156,6 +157,7 @@ impl ShutdownTargets for LiveTargets {
         eu4_harmony_core_render::screenshot::shutdown(limit)
     }
     fn clear_d3d9_device(&mut self) {
+        eu4_harmony_core_render::hd_textures::log_shutdown_stats();
         eu4_harmony_core_render::d3d9::clear_device();
     }
     fn release_unicode_d3d9(&mut self) -> usize {

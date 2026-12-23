@@ -28,8 +28,14 @@ native_object! {
     pub struct TextureEntry (size = 0x48) {
         /// Backing texture wrapper pointer.
         wrapper: usize @ 0x00,
+        /// Texture file name (`std::string`).
+        sub name: NativeString @ 0x08,
         /// Texture width and height (`[u32; 2]`).
         sub dimensions: InlineArray<u32, 2> @ 0x28,
+        /// Reference count (`i32`).
+        refcount: i32 @ 0x34,
+        /// Whether the texture has finished loading (`bool`).
+        loaded: bool @ 0x38,
     }
 }
 
@@ -41,6 +47,13 @@ native_object! {
         /// The renderer used to create textures (`Renderer*`).
         renderer: Option<Renderer> @ 0x60,
     }
+}
+
+impl TextureManager {
+    /// Pointer to the heap-allocated `CRITICAL_SECTION` guarding the texture
+    /// manager (`0x16c40b0`, `0x16c35b0`, `0x16c3f10`, `0x16c4220`;
+    /// `docs/game/interface/font-textures.md`).
+    pub const LOCK: usize = 0x242b818;
 }
 
 native_object! {
@@ -215,6 +228,7 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[BitmapFont::TEXT_KEYS, BitmapFont::TEXT_SLOTS]),
         Point::keep(0x16c2e84usize, "49 8b 4f 60", "texture manager renderer").uses(&[TextureManager::RENDERER]),
+        Point::keep(0x16c40d6usize, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TextureManager::LOCK]),
         Point::keep(
             GraphicalMap::REBUILD_NAMES,
             "40 53 48 83 ec 20 48 83 b9 d0 04 00 00 00 48 8b d9 74 12 e8 d8 ab 00 00 c6 83 a0 25 00 00 01",

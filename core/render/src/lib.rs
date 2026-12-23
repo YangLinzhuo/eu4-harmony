@@ -10,6 +10,7 @@ extern crate eu4_harmony_core_native;
 
 pub mod d3d9;
 pub mod drawing;
+pub mod hd_textures;
 pub mod hidden;
 pub mod input;
 pub mod present;
@@ -48,6 +49,7 @@ use eu4_harmony_core_native::points::Point;
 pub fn points() -> Vec<Point> {
     let mut all = present::points();
     all.extend(vsync::points());
+    all.extend(hd_textures::points());
     all.extend(input::points());
     all.extend(hidden::points());
     all
