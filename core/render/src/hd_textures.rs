@@ -759,10 +759,9 @@ pub fn sync_pending() {
             return;
         };
         let entries = manager.entries();
-        let Ok(count) = entries.len(m) else {
+        let Ok(count) = entries.len(m, MOST) else {
             return;
         };
-        let count = count.min(MOST);
         let index = PACK_INDEX.read().unwrap_or_else(|e| e.into_inner());
         let mut evaluated = EVALUATED_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner());
         for slot in 0..count {
