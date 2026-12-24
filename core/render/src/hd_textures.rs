@@ -20,8 +20,9 @@
 //!   fractional scales such as `gui_scale = 1.2` on 2K monitors.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::containers::MOST;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{GraphicsContext, TextureManager};
+use eu4_harmony_core_native::objects::{GraphicsContext, GuiScale, GuiScene, TextureManager};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::splice::{Addition, Plan};
@@ -32,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
 use windows::core::Interface;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::*;
 use windows_sys::Win32::System::Threading::{EnterCriticalSection, LeaveCriticalSection, CRITICAL_SECTION};
 
@@ -100,6 +102,22 @@ struct HdEntry {
     orig_h: u32,
     vram_bytes: u64,
 }
+
+/// Specification for vertically slicing a tall fixed-bitmap panel background
+/// (`orig_w × orig_h`) down to `orig_w × target_h` on the GPU by preserving
+/// both the ornate top header and the ornate bottom `bottom_keep` rows 1:1
+/// while removing `orig_h - target_h` rows from the flat middle list band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptiveBgSpec {
+    pub orig_w: u32,
+    pub orig_h: u32,
+    pub target_h: u32,
+    pub bottom_keep: u32,
+}
+
+static ADAPTIVE_BGS: LazyLock<RwLock<HashMap<String, AdaptiveBgSpec>>> = LazyLock::new(Default::default);
+static ADAPTIVE_BG_COUNT: AtomicUsize = AtomicUsize::new(0);
+static ADAPTIVE_BG_APPLIED: AtomicU64 = AtomicU64::new(0);
 
 static PACK_INDEX: LazyLock<RwLock<PackIndex>> = LazyLock::new(Default::default);
 static PACK_INDEX_NON_EMPTY: AtomicBool = AtomicBool::new(false);
@@ -372,14 +390,71 @@ pub fn on_device_reset() {
     }
 }
 
+/// Registers an adaptive vertical background slice for normalized extensionless
+/// texture `stem` (for example `"gfx/interface/country_subject_bg_huge"`).
+pub fn register_adaptive_bg(stem: &str, spec: AdaptiveBgSpec) {
+    if spec.orig_w == 0 || spec.orig_h == 0 || spec.target_h >= spec.orig_h || spec.target_h <= spec.bottom_keep + 64 {
+        return;
+    }
+    let key = stem_without_extension(&normalize_rel_path(stem)).to_string();
+    let mut map = ADAPTIVE_BGS.write().unwrap_or_else(|e| e.into_inner());
+    map.insert(key, spec);
+    ADAPTIVE_BG_COUNT.store(map.len(), Ordering::Release);
+}
+
+/// Returns the live logical GUI viewport `(logical_w, logical_h, gui_scale)`
+/// once `CGraphics::Init` has initialized the GUI scene.
+pub fn live_viewport() -> Option<(i32, i32, f32)> {
+    let m = eu4_harmony_core_native::memory()?;
+    let scale_obj = GuiScale::current(m).ok()??;
+    let scene = GuiScene::from_addr(scale_obj.addr())?;
+    let [w, h] = scene.size().read_array(m).ok()?;
+    if w < 640 || h < 480 {
+        return None;
+    }
+    let scale = scale_obj
+        .across(m)
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.25 && *s <= 4.0)
+        .or_else(|| {
+            GraphicsContext::from_addr(GRAPHICS_CTX.load(Ordering::Acquire))
+                .and_then(|ctx| ctx.interface_scale(m).ok())
+                .filter(|s| s.is_finite() && *s > 0.25 && *s <= 4.0)
+        })
+        .unwrap_or(1.0);
+    Some((w, h, scale))
+}
+
+/// Computes the exact top and bottom source/destination heights for a 2-band
+/// vertical GPU `StretchRect`, aligning split coordinates to 4px when `is_dxt`
+/// is true so D3D9 compressed-surface rect rules are satisfied.
+fn compute_vertical_slice(orig_h: u32, target_h: u32, bottom_keep: u32, is_dxt: bool) -> Option<(u32, u32, u32, u32)> {
+    if target_h >= orig_h || target_h <= bottom_keep + 32 || bottom_keep == 0 {
+        return None;
+    }
+    let mut top_h = target_h - bottom_keep;
+    let mut src_bot_y = orig_h - bottom_keep;
+    if is_dxt {
+        top_h &= !3;
+        src_bot_y &= !3;
+    }
+    let bot_h = orig_h.checked_sub(src_bot_y)?;
+    let dst_h = top_h.checked_add(bot_h)?;
+    if top_h < 32 || bot_h < 16 || dst_h >= orig_h {
+        return None;
+    }
+    Some((top_h, src_bot_y, bot_h, dst_h))
+}
+
 /// Logs final HD texture replacement statistics during shutdown.
 pub fn log_shutdown_stats() {
     let upgraded = TOTAL_UPGRADED.load(Ordering::Relaxed);
     let failed = TOTAL_FAILED.load(Ordering::Relaxed);
     let active = HD_ACTIVE_COUNT.load(Ordering::Relaxed);
+    let adapted = ADAPTIVE_BG_APPLIED.load(Ordering::Relaxed);
     let vram_mib = ACTIVE_VRAM_BYTES.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-    if upgraded > 0 || failed > 0 {
-        log!("hd_textures: session summary: {upgraded} upgraded, {active} still active ({vram_mib:.1} MiB VRAM), {failed} failed");
+    if upgraded > 0 || failed > 0 || adapted > 0 {
+        log!("hd_textures: session summary: {upgraded} HD upgraded ({active} active, {vram_mib:.1} MiB VRAM, {failed} failed), {adapted} adaptive panel bg(s) sliced");
     }
 }
 
@@ -933,6 +1008,160 @@ pub fn sync_pending() {
     }
 }
 
+fn has_adaptive_bg_size(w: u32, h: u32) -> bool {
+    let map = ADAPTIVE_BGS.read().unwrap_or_else(|e| e.into_inner());
+    map.values().any(|s| s.orig_w == w && s.orig_h == h)
+}
+
+/// Attempts to vertically crop a registered `_huge` panel background texture
+/// in place on the GPU via two 1:1 `StretchRect` copies (keeping ornate top
+/// and bottom borders untouched), updating `entry.dimensions` and `*out` so
+/// `CSpriteType` immediately builds its quad mesh at the exact adapted height.
+fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool {
+    let Some(m) = eu4_harmony_core_native::memory() else {
+        return false;
+    };
+    let Some(ctx) = GraphicsContext::from_addr(GRAPHICS_CTX.load(Ordering::Acquire)) else {
+        return false;
+    };
+    let Ok(Some(manager)) = ctx.texture_manager(m) else {
+        return false;
+    };
+    let Ok(Some(renderer)) = manager.renderer(m) else {
+        return false;
+    };
+    let Ok(raw_device) = renderer.device(m) else {
+        return false;
+    };
+    if raw_device == 0 {
+        return false;
+    }
+
+    // Reentrantly lock TextureManager (safe on Windows CRITICAL_SECTION even if
+    // the current thread already holds it) and find `wrapper`'s entry.
+    let found = {
+        let Some(_cs) = TextureManagerLockGuard::acquire(m) else {
+            return false;
+        };
+        let entries = manager.entries();
+        let Ok(count) = entries.len(m, MOST) else {
+            return false;
+        };
+        let specs = ADAPTIVE_BGS.read().unwrap_or_else(|e| e.into_inner());
+        let mut matched = None;
+        for slot in 0..count {
+            let Ok(Some(entry)) = entries.get(m, slot, MOST) else {
+                continue;
+            };
+            if entry.wrapper(m).ok() != Some(wrapper) {
+                continue;
+            }
+            let Ok(name_bytes) = entry.name().read(m) else {
+                break;
+            };
+            let stem = stem_without_extension(&normalize_rel_path(&String::from_utf8_lossy(&name_bytes))).to_string();
+            if let Some(&spec) = specs.get(&stem).filter(|s| s.orig_w == w && s.orig_h == h) {
+                if let Ok(orig_tex) = m.ptr(wrapper) {
+                    if orig_tex != 0 {
+                        matched = Some((slot, orig_tex, stem, spec));
+                    }
+                }
+            }
+            break;
+        }
+        matched
+    };
+
+    let Some((slot, orig_tex_addr, stem, spec)) = found else {
+        return false;
+    };
+
+    let Ok((device, max_w, max_h)) = verify_device(raw_device) else {
+        return false;
+    };
+    if w > max_w || spec.target_h > max_h {
+        return false;
+    }
+    let mut caps = D3DCAPS9::default();
+    if unsafe { device.GetDeviceCaps(&mut caps) }.is_err() || (caps.DevCaps2 & D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES as u32 == 0) {
+        return false;
+    }
+
+    let raw_src = orig_tex_addr as *mut c_void;
+    let Some(src_tex) = (unsafe { IDirect3DTexture9::from_raw_borrowed(&raw_src) }).cloned() else {
+        return false;
+    };
+    let Ok(src_surf) = (unsafe { src_tex.GetSurfaceLevel(0) }) else {
+        return false;
+    };
+    let mut src_desc = D3DSURFACE_DESC::default();
+    if unsafe { src_surf.GetDesc(&mut src_desc) }.is_err() {
+        return false;
+    }
+    let is_dxt = matches!(src_desc.Format, D3DFMT_DXT1 | D3DFMT_DXT2 | D3DFMT_DXT3 | D3DFMT_DXT4 | D3DFMT_DXT5);
+    let Some((top_h, src_bot_y, bot_h, dst_h)) = compute_vertical_slice(h, spec.target_h, spec.bottom_keep, is_dxt) else {
+        return false;
+    };
+
+    let mut dst_tex: Option<IDirect3DTexture9> = None;
+    if let Err(e) =
+        unsafe { device.CreateTexture(w, dst_h, 1, D3DUSAGE_RENDERTARGET as u32, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &mut dst_tex, std::ptr::null_mut()) }
+    {
+        log!("hd_textures: adaptive bg CreateTexture({w}x{dst_h}) failed for {stem}: {e}");
+        return false;
+    }
+    let Some(dst_tex) = dst_tex else {
+        return false;
+    };
+    let Ok(dst_surf) = (unsafe { dst_tex.GetSurfaceLevel(0) }) else {
+        return false;
+    };
+    let top_rect = RECT { left: 0, top: 0, right: w as i32, bottom: top_h as i32 };
+    let bot_src_rect = RECT { left: 0, top: src_bot_y as i32, right: w as i32, bottom: h as i32 };
+    let bot_dst_rect = RECT { left: 0, top: top_h as i32, right: w as i32, bottom: (top_h + bot_h) as i32 };
+    if let Err(e) = unsafe { device.StretchRect(&src_surf, &top_rect, &dst_surf, &top_rect, D3DTEXF_NONE) } {
+        log!("hd_textures: adaptive bg StretchRect(top) failed for {stem} ({:?}): {e}", src_desc.Format);
+        return false;
+    }
+    if let Err(e) = unsafe { device.StretchRect(&src_surf, &bot_src_rect, &dst_surf, &bot_dst_rect, D3DTEXF_NONE) } {
+        log!("hd_textures: adaptive bg StretchRect(bottom) failed for {stem} ({:?}): {e}", src_desc.Format);
+        return false;
+    }
+    drop(dst_surf);
+    drop(src_surf);
+    drop(src_tex);
+
+    let old_to_release = {
+        let Some(_cs) = TextureManagerLockGuard::acquire(m) else {
+            return false;
+        };
+        let entries = manager.entries();
+        let still_live =
+            entries.get(m, slot, MOST).ok().flatten().and_then(|e| e.wrapper(m).ok()) == Some(wrapper) && m.ptr(wrapper).ok() == Some(orig_tex_addr);
+        if !still_live {
+            return false;
+        }
+        let new_raw = dst_tex.into_raw();
+        unsafe { *(wrapper as *mut *mut c_void) = new_raw };
+        if let Ok(Some(entry)) = entries.get(m, slot, MOST) {
+            let _ = entry.dimensions().write_array(m, [w, dst_h]);
+        }
+        EVALUATED_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper, new_raw as usize);
+        orig_tex_addr as *mut c_void
+    };
+
+    if !old_to_release.is_null() {
+        unsafe { drop(IDirect3DTexture9::from_raw(old_to_release)) };
+    }
+    unsafe {
+        *out = w;
+        *out.add(1) = dst_h;
+    }
+    ADAPTIVE_BG_APPLIED.fetch_add(1, Ordering::Relaxed);
+    log!("hd_textures: adapted panel bg {stem} {w}x{h} -> {w}x{dst_h} (top={top_h}, bot={bot_h})");
+    true
+}
+
 #[called_by_game]
 unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
     unsafe { ORIGINAL_TEXTURE_DESC.get()(wrapper, out) };
@@ -946,6 +1175,12 @@ unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
                 *out = orig_w;
                 *out.add(1) = orig_h;
             }
+            return;
+        }
+    }
+    if ADAPTIVE_BG_COUNT.load(Ordering::Acquire) > 0 {
+        let (w, h) = unsafe { (*out, *out.add(1)) };
+        if w > 0 && h > 0 && has_adaptive_bg_size(w, h) && try_apply_adaptive_bg(wrapper, w, h, out) {
             return;
         }
     }
@@ -1116,5 +1351,20 @@ mod tests {
         assert_eq!(idx.by_stem.get("gfx/interface/only_vanilla"), Some(&p0.join("only_vanilla.dds")));
         assert!(!idx.by_stem.contains_key("gfx/interface/spacers/10px"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vertical_slice_preserves_borders_and_aligns_dxt_blocks() {
+        // Uncompressed A8R8G8B8: exact pixel cut.
+        assert_eq!(compute_vertical_slice(1319, 1036, 412, false), Some((624, 907, 412, 1036)));
+        // Compressed DXT5: top_h and src_bot_y aligned to multiples of 4.
+        let (top_h, src_bot_y, bot_h, dst_h) = compute_vertical_slice(1294, 1046, 384, true).unwrap();
+        assert_eq!(top_h % 4, 0);
+        assert_eq!(src_bot_y % 4, 0);
+        assert_eq!(top_h + bot_h, dst_h);
+        assert!(dst_h < 1294);
+        // Rejects non-shrinking or overly short targets.
+        assert_eq!(compute_vertical_slice(1000, 1000, 100, false), None);
+        assert_eq!(compute_vertical_slice(1000, 120, 100, false), None);
     }
 }

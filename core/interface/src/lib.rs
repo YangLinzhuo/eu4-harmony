@@ -6,6 +6,7 @@ extern crate eu4_harmony_core_base;
 
 pub(crate) mod bound_element;
 mod native_gui;
+pub mod responsive_ui;
 pub mod tooltips;
 mod truncated_text;
 pub mod ui;
@@ -66,6 +67,7 @@ pub fn plan_ui(
 ) -> (Vec<String>, Vec<eu4_harmony_core_base::hosts::Host>) {
     let (notes, frames) = ui::splice_mod_fragments(mods, include, plan);
     windows::splice_entries(plan);
+    responsive_ui::plan(plan);
     (notes, frames)
 }
 

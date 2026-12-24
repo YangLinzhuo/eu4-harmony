@@ -147,6 +147,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     log!("settings: {chosen:?}");
     speed::configure_folders(&game_dir, &user_dir);
     eu4_harmony_core_render::hd_textures::init(&game_dir, &user_dir);
+    eu4_harmony_core_interface::responsive_ui::init(&game_dir, &user_dir);
     eu4_harmony_core_tweaks::sound::set_folder(&user_dir);
     tell_missing_fonts(&chosen);
     let found = Found { user_dir: &user_dir, test_game: pipe::test_game().map(|game| (game.to_string(), pipe::name())), language, installed };
@@ -154,6 +155,9 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
         report::line(line);
     }
     if let Some(line) = eu4_harmony_core_render::hd_textures::status_line() {
+        report::line(line);
+    }
+    if let Some(line) = eu4_harmony_core_interface::responsive_ui::status_line() {
         report::line(line);
     }
     // Remote control is opt-in (ADR remote-control-is-opt-in): enabled in
