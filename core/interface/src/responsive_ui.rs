@@ -57,128 +57,208 @@ struct PanelBgRule {
     huge_sprite: &'static str,
     huge_tex_stem: &'static str,
     orig_w: u32,
-    large_h: u32,
     huge_h: u32,
     bottom_keep: u32,
 }
 
 #[derive(Clone, Copy)]
+struct ScalingIncRule {
+    large_name: &'static str,
+    huge_name: &'static str,
+    /// Value EU4 C++ adds at `_huge` (`>= 1440`), or `None` to zero both
+    /// scaling increments when all widgets use direct `_huge - delta` layout.
+    huge_inc_y: Option<i32>,
+    /// When `true`, keep both scaling increments fixed at `huge_inc_y` and
+    /// apply the entire `delta` to widget `.gui` coordinates (used when a
+    /// view mixes C++-scaled widgets with unscaled `if_resolution` widgets).
+    keep_inc_constant: bool,
+}
+
+#[derive(Clone, Copy)]
 struct DeadZonePanelSpec {
     gui_path: &'static str,
-    top_y: i32,
-    large_bottom: i32,
-    huge_bottom: i32,
-    scaling_large_name: Option<(&'static str, i32, i32)>,
+    main_window: &'static str,
+    skip_subwindows: &'static [&'static str],
+    keep_huge_pos_widgets: &'static [&'static str],
+    keep_huge_size_widgets: &'static [&'static str],
+    /// Screen Y where the primary panel background begins (`window.y + bg.y`).
+    bg_screen_top: i32,
+    primary_large_h: u32,
+    primary_huge_h: u32,
+    scaling_inc: Option<ScalingIncRule>,
     bg_rules: &'static [PanelBgRule],
 }
 
-/// Verified MT3 1080..1439 dead-zone panels and their pixel-measured `_large` /
-/// `_huge` background textures (smooth list bands verified directly from DDS).
+/// Verified MT3 1080..1439 dead-zone panels and their pixel-measured `_huge`
+/// background textures. All widgets and secondary backgrounds shift by the
+/// exact `_huge - delta` crop amount (`delta = primary_huge_h - target_h`) so
+/// every divider, button, and list matches native 1440p `_huge` alignment with
+/// zero pixel drift.
 const DEAD_ZONE_PANELS: &[DeadZonePanelSpec] = &[
     DeadZonePanelSpec {
         gui_path: "interface/macrobuildinterface_override.gui",
-        top_y: 150,
-        large_bottom: 782,
-        huge_bottom: 1375,
-        scaling_large_name: None,
+        main_window: "macro_build_interface",
+        skip_subwindows: &[],
+        keep_huge_pos_widgets: &["action_type_list", "bg", "label", "action_list"],
+        keep_huge_size_widgets: &["action_type_list"],
+        bg_screen_top: 150,
+        primary_large_h: 632,
+        primary_huge_h: 1225,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "macrobuildview_scaling_large_min_inc",
+            huge_name: "macrobuildview_scaling_huge_min_inc",
+            huge_inc_y: None,
+            keep_inc_constant: false,
+        }),
         bg_rules: &[PanelBgRule {
             large_sprite: "GFX_macrobuild_view_bg_large",
             huge_sprite: "GFX_macrobuild_view_bg_huge",
             huge_tex_stem: "gfx/interface/macrobuild_view_bg_huge",
             orig_w: 446,
-            large_h: 632,
             huge_h: 1225,
             bottom_keep: 80,
         }],
     },
     DeadZonePanelSpec {
         gui_path: "interface/countrysubjectsview.gui",
-        top_y: 140,
-        large_bottom: 883,
-        huge_bottom: 1459,
-        scaling_large_name: Some(("countrysubjectsview_scaling_large_min_inc", 148, 328)),
+        main_window: "countrysubjectview",
+        skip_subwindows: &[],
+        keep_huge_pos_widgets: &[],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 743,
+        primary_huge_h: 1319,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "countrysubjectsview_scaling_large_min_inc",
+            huge_name: "countrysubjectsview_scaling_huge_min_inc",
+            huge_inc_y: Some(328),
+            keep_inc_constant: false,
+        }),
         bg_rules: &[PanelBgRule {
             large_sprite: "GFX_country_subject_bg_large",
             huge_sprite: "GFX_country_subject_bg_huge",
             huge_tex_stem: "gfx/interface/country_subject_bg_huge",
             orig_w: 576,
-            large_h: 743,
             huge_h: 1319,
-            bottom_keep: 412,
+            bottom_keep: 190,
         }],
     },
     DeadZonePanelSpec {
         gui_path: "interface/countrydecisionsview.gui",
-        top_y: 140,
-        large_bottom: 1070,
-        huge_bottom: 1400,
-        scaling_large_name: Some(("countrydecisionsview_scaling_large_min_inc", 144, 314)),
+        main_window: "countrydecisionsview",
+        skip_subwindows: &["new_policy_window"],
+        keep_huge_pos_widgets: &[],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 940,
+        primary_huge_h: 1270,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "countrydecisionsview_scaling_large_min_inc",
+            huge_name: "countrydecisionsview_scaling_huge_min_inc",
+            huge_inc_y: Some(314),
+            keep_inc_constant: false,
+        }),
         bg_rules: &[PanelBgRule {
             large_sprite: "GFX_country_decision_view_bg_large",
             huge_sprite: "GFX_country_decision_view_bg_huge",
             huge_tex_stem: "gfx/interface/country_decision_view_bg_huge",
             orig_w: 576,
-            large_h: 940,
             huge_h: 1270,
             bottom_keep: 80,
         }],
     },
     DeadZonePanelSpec {
         gui_path: "interface/countrydiplomacyview.gui",
-        top_y: 140,
-        large_bottom: 1058,
-        huge_bottom: 1439,
-        scaling_large_name: None,
+        main_window: "countrydiplomacyview",
+        skip_subwindows: &["vassal_select_window"],
+        keep_huge_pos_widgets: &[],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 928,
+        primary_huge_h: 1309,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "countrydiploview_scaling_large_min_inc",
+            huge_name: "countrydiploview_scaling_huge_min_inc",
+            huge_inc_y: Some(304),
+            keep_inc_constant: true,
+        }),
         bg_rules: &[PanelBgRule {
             large_sprite: "GFX_country_diplomacy_view_bg_bottom_large",
             huge_sprite: "GFX_country_diplomacy_view_bg_bottom_huge",
             huge_tex_stem: "gfx/interface/country_diplomacy_view_bg_bottom_huge",
             orig_w: 582,
-            large_h: 928,
             huge_h: 1309,
             bottom_keep: 80,
         }],
     },
     DeadZonePanelSpec {
         gui_path: "interface/countryreligionview.gui",
-        top_y: 140,
-        large_bottom: 1080,
-        huge_bottom: 1414,
-        scaling_large_name: None,
-        bg_rules: &[PanelBgRule {
-            large_sprite: "GFX_country_religion_view_bg_bottom_large",
-            huge_sprite: "GFX_country_religion_view_bg_bottom_huge",
-            huge_tex_stem: "gfx/interface/country_religion_view_bg_bottom_huge",
-            orig_w: 576,
-            large_h: 950,
-            huge_h: 1284,
-            bottom_keep: 112,
-        }],
+        main_window: "countryreligionview",
+        skip_subwindows: &[],
+        keep_huge_pos_widgets: &[],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 950,
+        primary_huge_h: 1284,
+        scaling_inc: None,
+        bg_rules: &[
+            PanelBgRule {
+                large_sprite: "GFX_country_religion_view_bg_bottom_large",
+                huge_sprite: "GFX_country_religion_view_bg_bottom_huge",
+                huge_tex_stem: "gfx/interface/country_religion_view_bg_bottom_huge",
+                orig_w: 576,
+                huge_h: 1284,
+                bottom_keep: 112,
+            },
+            PanelBgRule {
+                large_sprite: "GFX_country_religion_view_allreligion_bg_large",
+                huge_sprite: "GFX_country_religion_view_allreligion_bg_huge",
+                huge_tex_stem: "gfx/interface/country_religion_view_allreligion_bg_huge",
+                orig_w: 487,
+                huge_h: 819,
+                bottom_keep: 20,
+            },
+        ],
     },
     DeadZonePanelSpec {
         gui_path: "interface/countrystabilityview.gui",
-        top_y: 140,
-        large_bottom: 1058,
-        huge_bottom: 1424,
-        scaling_large_name: None,
+        main_window: "countrystabilityview",
+        skip_subwindows: &[],
+        keep_huge_pos_widgets: &[],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 928,
+        primary_huge_h: 1294,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "countrystabilityview_scaling_large_min_inc",
+            huge_name: "countrystabilityview_scaling_huge_min_inc",
+            huge_inc_y: Some(288),
+            keep_inc_constant: true,
+        }),
         bg_rules: &[
             PanelBgRule {
                 large_sprite: "GFX_country_government_view_bg_large",
                 huge_sprite: "GFX_country_government_view_bg_huge",
                 huge_tex_stem: "gfx/interface/country_government_view_bg_huge",
                 orig_w: 610,
-                large_h: 928,
                 huge_h: 1294,
-                bottom_keep: 384,
+                bottom_keep: 180,
             },
             PanelBgRule {
                 large_sprite: "GFX_rebels_handle_them_bg_large",
                 huge_sprite: "GFX_rebels_handle_them_bg_huge",
                 huge_tex_stem: "gfx/interface/rebels_handle_them_bg_huge",
                 orig_w: 610,
-                large_h: 928,
                 huge_h: 1294,
-                bottom_keep: 384,
+                bottom_keep: 180,
+            },
+            PanelBgRule {
+                large_sprite: "GFX_govReb_overext_bg_large",
+                huge_sprite: "GFX_govReb_overext_bg_huge",
+                huge_tex_stem: "gfx/interface/country_governments_rebels_view_overext_bg_huge",
+                orig_w: 543,
+                huge_h: 918,
+                bottom_keep: 100,
             },
         ],
     },
@@ -431,6 +511,13 @@ pub fn plan(plan: &mut Plan) {
     }
 
     if cfg.expand_panels {
+        plan.add(
+            &physfs::normalize("interface/countrydiplomacyview.gfx"),
+            Addition::DynamicEdit {
+                what: "defer diplomacy huge bg load until adaptive slice registration",
+                edit: Arc::new(move |_path, text| Ok(transform_diplomacy_gfx(text))),
+            },
+        );
         for &spec in DEAD_ZONE_PANELS {
             plan.add(
                 &physfs::normalize(spec.gui_path),
@@ -486,10 +573,6 @@ pub fn plan(plan: &mut Plan) {
     }
 }
 
-fn lerp_i32(a: i32, b: i32, t: f32) -> i32 {
-    (a as f32 + (b - a) as f32 * t).round() as i32
-}
-
 /// Finds the matching `}` for an opening `{` at `open_idx` while skipping `#`
 /// line comments and quoted strings.
 fn find_matching_brace(text: &str, open_idx: usize) -> Option<usize> {
@@ -527,17 +610,23 @@ struct IfResSpan {
     close: usize,
     min_h: Option<i32>,
     max_h: Option<i32>,
+    parent_name: Option<String>,
 }
 
-fn find_if_resolution_blocks(text: &str) -> Vec<IfResSpan> {
+/// Scans `text[scope_open + 1..scope_close]` for `if_resolution = { ... }`
+/// blocks while tracking the enclosing widget's `name = "..."`, skipping `#`
+/// line comments and string literals.
+fn find_if_resolution_blocks_in_scope(text: &str, scope_open: usize, scope_close: usize) -> Vec<IfResSpan> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let needle = b"if_resolution";
-    let mut i = 0;
+    // Stack of `(open_brace, direct_name)` for ancestor blocks inside scope.
+    let mut stack: Vec<(usize, Option<String>)> = vec![(scope_open, extract_direct_name(&text[scope_open + 1..scope_close]))];
+    let mut i = scope_open + 1;
     let mut in_str = false;
-    while i < bytes.len() {
+    while i < scope_close {
         if bytes[i] == b'#' && !in_str {
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < scope_close && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
@@ -547,29 +636,44 @@ fn find_if_resolution_blocks(text: &str) -> Vec<IfResSpan> {
             i += 1;
             continue;
         }
+        if !in_str && bytes[i] == b'{' {
+            let direct = find_matching_brace(text, i).and_then(|c| extract_direct_name(&text[i + 1..c]));
+            stack.push((i, direct));
+            i += 1;
+            continue;
+        }
+        if !in_str && bytes[i] == b'}' {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            i += 1;
+            continue;
+        }
         if !in_str && bytes[i..].starts_with(needle) {
             let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
             let after_idx = i + needle.len();
-            let next_ok = after_idx >= bytes.len() || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+            let next_ok = after_idx >= scope_close || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
             if prev_ok && next_ok {
                 let mut j = after_idx;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                while j < scope_close && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
-                if j < bytes.len() && bytes[j] == b'=' {
+                if j < scope_close && bytes[j] == b'=' {
                     j += 1;
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    while j < scope_close && bytes[j].is_ascii_whitespace() {
                         j += 1;
                     }
-                    if j < bytes.len() && bytes[j] == b'{' {
+                    if j < scope_close && bytes[j] == b'{' {
                         if let Some(close) = find_matching_brace(text, j) {
                             let body = &text[j + 1..close];
+                            let parent_name = stack.last().and_then(|(_, n)| n.clone());
                             out.push(IfResSpan {
                                 start: i,
                                 open: j,
                                 close,
                                 min_h: extract_int_in_block(body, "min_height"),
                                 max_h: extract_int_in_block(body, "max_height"),
+                                parent_name,
                             });
                             i = close + 1;
                             continue;
@@ -718,65 +822,141 @@ fn apply_byte_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> Strin
     out
 }
 
-/// Interpolates all paired `(max_height = 1439, min_height = 1440)` `if_resolution`
-/// blocks in an MT3 panel `.gui` to match the live logical height, and registers
-/// exact GPU vertical slices for the panel's `_huge` background texture(s).
-fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp: Viewport, bottom_margin: i32) -> String {
-    let avail_h = vp.logical_h - bottom_margin;
-    // Only interpolate inside the dead zone `(large_bottom + 20 .. 1440)`.
-    // Below `large_bottom + 20`, `_large` already fits tightly; at `>= 1440`,
-    // MT3's native `_huge` activates automatically without intervention.
-    if vp.logical_h >= 1440 || avail_h <= spec.large_bottom + 20 || spec.huge_bottom <= spec.large_bottom {
+/// Removes `legacy_lazy_load = no` from `GFX_country_diplomacy_view_bg_bottom_huge`
+/// in `countrydiplomacyview.gfx` so the texture loads lazily after
+/// `countrydiplomacyview.gui` registers its GPU vertical slice.
+fn transform_diplomacy_gfx(text: &str) -> String {
+    let Some((open, close)) = find_named_block(text, "spriteType", "GFX_country_diplomacy_view_bg_bottom_huge") else {
+        return text.to_string();
+    };
+    let body = &text[open + 1..close];
+    let lower = body.to_ascii_lowercase();
+    let Some(pos) = lower.find("legacy_lazy_load") else {
+        return text.to_string();
+    };
+    let line_start = body[..pos].rfind('\n').map_or(0, |p| p + 1);
+    if body[line_start..pos].contains('#') {
         return text.to_string();
     }
-    let t = ((avail_h - spec.large_bottom) as f32 / (spec.huge_bottom - spec.large_bottom) as f32).clamp(0.0, 1.0);
-    if t < 0.05 {
+    let line_end = body[pos..].find('\n').map_or(body.len(), |p| pos + p + 1);
+    log!("responsive_ui: countrydiplomacyview.gfx deferred eager load of GFX_country_diplomacy_view_bg_bottom_huge");
+    apply_byte_edits(text, vec![(open + 1 + line_start, open + 1 + line_end, String::new())])
+}
+
+/// Adapts all paired `(max_height = 1439, min_height = 1440)` `if_resolution`
+/// blocks inside `spec.main_window` using exact `_huge - delta` geometry,
+/// syncs both `*_scaling_large_min_inc` and `*_scaling_huge_min_inc` (immune to
+/// whether C++ checks logical or physical screen height), and registers GPU
+/// vertical slices for every matching `_huge` background texture.
+fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp: Viewport, bottom_margin: i32) -> String {
+    let avail_h = vp.logical_h - bottom_margin;
+    let large_bottom = spec.bg_screen_top + spec.primary_large_h as i32;
+    let huge_bottom = spec.bg_screen_top + spec.primary_huge_h as i32;
+    // Only adapt inside the dead zone `(large_bottom + 20 .. 1440)`.
+    if vp.logical_h >= 1440 || avail_h <= large_bottom + 20 || huge_bottom <= large_bottom {
+        return text.to_string();
+    }
+    let target_primary_h = (avail_h - spec.bg_screen_top).clamp(spec.primary_large_h as i32, spec.primary_huge_h as i32);
+    let bg_delta = spec.primary_huge_h as i32 - target_primary_h;
+    if bg_delta < 0 {
         return text.to_string();
     }
 
-    let spans = find_if_resolution_blocks(text);
+    let Some((win_open, win_close)) = find_named_block(text, "windowType", spec.main_window) else {
+        return text.to_string();
+    };
+    let win_body = &text[win_open + 1..win_close];
+    let skip_ranges: Vec<(usize, usize)> = spec
+        .skip_subwindows
+        .iter()
+        .filter_map(|&sub| find_named_block(win_body, "windowType", sub).map(|(o, c)| (win_open + 1 + o, win_open + 1 + c)))
+        .collect();
+
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut bg_swapped = 0usize;
     let mut coords_scaled = 0usize;
 
+    let widget_delta = match spec.scaling_inc {
+        None => bg_delta,
+        Some(rule) if rule.keep_inc_constant => {
+            if let Some(inc_y) = rule.huge_inc_y {
+                for name in [rule.large_name, rule.huge_name] {
+                    if let Some((ys, ye)) = find_named_block_xy_y(text, "positionType", name, "position") {
+                        edits.push((ys, ye, inc_y.to_string()));
+                    }
+                }
+            }
+            bg_delta
+        }
+        Some(rule) => {
+            let (inc_new, rem) = match rule.huge_inc_y {
+                Some(huge_inc) => {
+                    let inc_new = (huge_inc - bg_delta).max(0);
+                    (inc_new, bg_delta - (huge_inc - inc_new))
+                }
+                None => (0, bg_delta),
+            };
+            for name in [rule.large_name, rule.huge_name] {
+                if let Some((ys, ye)) = find_named_block_xy_y(text, "positionType", name, "position") {
+                    edits.push((ys, ye, inc_new.to_string()));
+                    coords_scaled += 1;
+                }
+            }
+            rem
+        }
+    };
+
+    let spans = find_if_resolution_blocks_in_scope(text, win_open, win_close);
     let mut idx = 0;
     while idx + 1 < spans.len() {
         let a = &spans[idx];
         let b = &spans[idx + 1];
         if a.max_h == Some(1439) && b.min_h == Some(1440) && only_whitespace_and_comments(&text[a.close + 1..b.start]) {
-            let body_a = &text[a.open + 1..a.close];
-            let body_b = &text[b.open + 1..b.close];
-            let base_a = a.open + 1;
+            let in_skipped = skip_ranges.iter().any(|&(s, e)| a.start >= s && b.close <= e);
+            if !in_skipped {
+                let body_a = &text[a.open + 1..a.close];
+                let body_b = &text[b.open + 1..b.close];
+                let base_a = a.open + 1;
+                let parent = a.parent_name.as_deref().unwrap_or("");
 
-            if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "size"), find_xy_pair(body_b, "size")) {
-                if ya != yb {
-                    let ny = lerp_i32(ya, yb, t);
-                    edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
-                    coords_scaled += 1;
-                }
-            }
-            if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "position"), find_xy_pair(body_b, "position")) {
-                if ya != yb {
-                    let ny = lerp_i32(ya, yb, t);
-                    edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
-                    coords_scaled += 1;
-                }
-            }
-            if let (Some((sa_s, sa_e, sprite_a)), Some((_, _, sprite_b))) =
-                (extract_quoted_value(body_a, "spriteType"), extract_quoted_value(body_b, "spriteType"))
-            {
-                if let Some(rule) =
-                    spec.bg_rules.iter().find(|r| r.large_sprite.eq_ignore_ascii_case(&sprite_a) && r.huge_sprite.eq_ignore_ascii_case(&sprite_b))
-                {
-                    let target_h = lerp_i32(rule.large_h as i32, rule.huge_h as i32, t).clamp((rule.bottom_keep + 96) as i32, rule.huge_h as i32) as u32;
-                    if target_h < rule.huge_h {
-                        hd_textures::register_adaptive_bg(
-                            rule.huge_tex_stem,
-                            AdaptiveBgSpec { orig_w: rule.orig_w, orig_h: rule.huge_h, target_h, bottom_keep: rule.bottom_keep },
-                        );
+                if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "size"), find_xy_pair(body_b, "size")) {
+                    if ya != yb {
+                        let ny = if spec.keep_huge_size_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
+                            yb
+                        } else {
+                            (yb - widget_delta).clamp(ya.min(yb), ya.max(yb))
+                        };
+                        edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
+                        coords_scaled += 1;
                     }
-                    edits.push((base_a + sa_s, base_a + sa_e, rule.huge_sprite.to_string()));
-                    bg_swapped += 1;
+                }
+                if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "position"), find_xy_pair(body_b, "position")) {
+                    if ya != yb {
+                        let ny = if spec.keep_huge_pos_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
+                            yb
+                        } else {
+                            (yb - widget_delta).clamp(ya.min(yb), ya.max(yb))
+                        };
+                        edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
+                        coords_scaled += 1;
+                    }
+                }
+                if let (Some((sa_s, sa_e, sprite_a)), Some((_, _, sprite_b))) =
+                    (extract_quoted_value(body_a, "spriteType"), extract_quoted_value(body_b, "spriteType"))
+                {
+                    if let Some(rule) =
+                        spec.bg_rules.iter().find(|r| r.large_sprite.eq_ignore_ascii_case(&sprite_a) && r.huge_sprite.eq_ignore_ascii_case(&sprite_b))
+                    {
+                        let target_h = (rule.huge_h as i32 - bg_delta).clamp((rule.bottom_keep + 96) as i32, rule.huge_h as i32) as u32;
+                        if target_h < rule.huge_h {
+                            hd_textures::register_adaptive_bg(
+                                rule.huge_tex_stem,
+                                AdaptiveBgSpec { orig_w: rule.orig_w, orig_h: rule.huge_h, target_h, bottom_keep: rule.bottom_keep },
+                            );
+                        }
+                        edits.push((base_a + sa_s, base_a + sa_e, rule.huge_sprite.to_string()));
+                        bg_swapped += 1;
+                    }
                 }
             }
             idx += 2;
@@ -785,20 +965,28 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
         idx += 1;
     }
 
-    if let Some((pos_name, y_large, y_huge)) = spec.scaling_large_name {
-        if let Some((ys, ye)) = find_named_block_xy_y(text, "positionType", pos_name, "position") {
-            let ny = lerp_i32(y_large, y_huge, t);
-            edits.push((ys, ye, ny.to_string()));
-            coords_scaled += 1;
+    // In `macrobuildinterface_override.gui`, `states_tab_edicts`'s listbox has no
+    // `if_resolution` and previously relied on `macrobuildview_scaling_large_min_inc`.
+    // Now that C++ scaling is zeroed, match its height to `states_tab_states`.
+    if spec.main_window == "macro_build_interface" {
+        if let Some((tab_o, tab_c)) = find_named_block(win_body, "windowType", "states_tab_edicts") {
+            let tab_body = &win_body[tab_o + 1..tab_c];
+            if let Some((lb_o, lb_c)) = find_named_block(tab_body, "smoothListboxType", "listbox") {
+                let target_h = (1035 - widget_delta).clamp(415, 1035);
+                if push_xy_y_edit(&tab_body[lb_o + 1..lb_c], win_open + 1 + tab_o + 1 + lb_o + 1, "size", target_h, &mut edits) {
+                    coords_scaled += 1;
+                }
+            }
         }
     }
 
     if !edits.is_empty() {
         log!(
-            "responsive_ui: {path} expanded for logical_h={} (top_y={}, t={:.2}): {} coord/size rule(s), {} adaptive bg(s)",
+            "responsive_ui: {path} adapted for logical_h={} (target_bg_h={}, bg_delta={}, widget_delta={}): {} coord/size rule(s), {} adaptive bg(s)",
             vp.logical_h,
-            spec.top_y,
-            t,
+            target_primary_h,
+            bg_delta,
+            widget_delta,
             coords_scaled,
             bg_swapped
         );
@@ -1139,12 +1327,16 @@ mod tests {
     }
 
     #[test]
-    fn dead_zone_interpolator_scales_paired_if_resolution_and_swaps_bg() {
+    fn dead_zone_subjects_syncs_both_scaling_increments_and_avoids_income_collision() {
         let sample = r#"
 guiTypes = {
 	positionType = {
 		name = "countrysubjectsview_scaling_large_min_inc"
 		position = { x = 900 y = 148 }
+	}
+	positionType = {
+		name = "countrysubjectsview_scaling_huge_min_inc"
+		position = { x = 1440 y = 328 }
 	}
 	windowType = {
 		name = "countrysubjectview"
@@ -1158,21 +1350,170 @@ guiTypes = {
 			if_resolution = { min_height = 868 max_height = 1439 size = { x = 520 y = 248 } }
 			if_resolution = { min_height = 1440 size = { x = 520 y = 648 } }
 		}
-		guiButtonType = {
-			name = "btn"
-			if_resolution = { min_height = 868 max_height = 1439 position = { x = 209 y = 439 } }
-			if_resolution = { min_height = 1440 position = { x = 209 y = 865 } }
+		windowType = {
+			name = "country_subjects_info"
+			iconType = {
+				name = "tariff_income"
+				if_resolution = { min_height = 868 max_height = 1439 position = { x = 209 y = 439 } }
+				if_resolution = { min_height = 1440 position = { x = 209 y = 865 } }
+			}
+			iconType = {
+				name = "vassal_income"
+				if_resolution = { min_height = 868 max_height = 1439 position = { x = 209 y = 477 } }
+				if_resolution = { min_height = 1440 position = { x = 209 y = 830 } }
+			}
+			instantTextBoxType = {
+				name = "total_subjects_income"
+				if_resolution = { min_height = 868 max_height = 1439 position = { x = 323 y = 524 } }
+				if_resolution = { min_height = 1440 position = { x = 323 y = 915 } }
+			}
 		}
 	}
 }
 "#;
         let spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("subjects")).copied().unwrap();
-        let vp = Viewport { logical_w: 2133, logical_h: 1200, scale: 1.2, source: "test" };
+        let vp = Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" };
         let out = transform_dead_zone_panel(spec.gui_path, sample, spec, vp, 24);
+        // target_h = 1176 - 130 = 1046, bg_delta = 1319 - 1046 = 273 -> inc_new = 328 - 273 = 55, widget_delta = 0.
         assert!(out.contains("spriteType = \"GFX_country_subject_bg_huge\""), "{out}");
-        assert!(out.contains("size = { x = 520 y = 451 }") || out.contains("size = { x = 520 y = 452 }"), "{out}");
-        assert!(out.contains("position = { x = 209 y = 656 }") || out.contains("position = { x = 209 y = 655 }"), "{out}");
-        assert!(out.contains("position = { x = 900 y = 240 }") || out.contains("position = { x = 900 y = 239 }"), "{out}");
+        assert!(out.contains("position = { x = 900 y = 55 }"), "{out}");
+        assert!(out.contains("position = { x = 1440 y = 55 }"), "{out}");
+        assert!(out.contains("size = { x = 520 y = 648 }"), "{out}");
+        // Vassal (830+55=885) and colony (865+55=920) remain 35px apart, total (915+55=970) stays inside 1021px panel.
+        assert!(out.contains("position = { x = 209 y = 865 }"), "{out}");
+        assert!(out.contains("position = { x = 209 y = 830 }"), "{out}");
+        assert!(out.contains("position = { x = 323 y = 915 }"), "{out}");
+    }
+
+    #[test]
+    fn dead_zone_religion_diplomacy_and_macrobuild_preserve_exact_alignment() {
+        let vp = Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" };
+
+        // Religion: bg_delta = 1284 - 1046 = 238; province_listbox = 780 - 238 = 542 (402+542=944 = gold bar),
+        // show_subjects = 1190 - 238 = 952, full_unity_bg swaps to _huge.
+        let rel_sample = r#"
+guiTypes = {
+	windowType = {
+		name = "countryreligionview"
+		iconType = {
+			name = "religionpanel_bg_bottom"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_country_religion_view_bg_bottom_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_country_religion_view_bg_bottom_huge" }
+		}
+		listboxType = {
+			name = "province_listbox"
+			if_resolution = { max_height = 1439 min_height = 900 size = { x = 530 y = 500 } }
+			if_resolution = { min_height = 1440 size = { x = 530 y = 780 } }
+		}
+		iconType = {
+			name = "full_unity_bg"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_country_religion_view_allreligion_bg_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_country_religion_view_allreligion_bg_huge" }
+		}
+		checkboxType = {
+			name = "show_subjects"
+			if_resolution = { max_height = 1439 min_height = 900 position = { x = 40 y = 885 } }
+			if_resolution = { min_height = 1440 position = { x = 40 y = 1190 } }
+		}
+	}
+}
+"#;
+        let rel_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("religion")).copied().unwrap();
+        let rel_out = transform_dead_zone_panel(rel_spec.gui_path, rel_sample, rel_spec, vp, 24);
+        assert!(rel_out.contains("GFX_country_religion_view_allreligion_bg_huge"), "{rel_out}");
+        assert!(rel_out.contains("size = { x = 530 y = 542 }"), "{rel_out}");
+        assert!(rel_out.contains("position = { x = 40 y = 952 }"), "{rel_out}");
+
+        // Diplomacy: strips legacy_lazy_load from .gfx, skips vassal_select_window, shifts provincelist by bg_delta=263.
+        let dip_gfx = "spriteTypes = {\n\tspriteType = {\n\t\tname = \"GFX_country_diplomacy_view_bg_bottom_huge\"\n\t\ttexturefile = \"gfx//interface//country_diplomacy_view_bg_bottom_huge.dds\"\n\t\tlegacy_lazy_load = no\n\t}\n}\n";
+        let dip_gfx_out = transform_diplomacy_gfx(dip_gfx);
+        assert!(!dip_gfx_out.contains("legacy_lazy_load"), "{dip_gfx_out}");
+        assert!(dip_gfx_out.contains("country_diplomacy_view_bg_bottom_huge.dds"), "{dip_gfx_out}");
+
+        let dip_sample = r#"
+guiTypes = {
+	positionType = { name = "countrydiploview_scaling_large_min_inc" position = { x = 900 y = 304 } }
+	positionType = { name = "countrydiploview_scaling_huge_min_inc" position = { x = 1440 y = 304 } }
+	windowType = {
+		name = "countrydiplomacyview"
+		iconType = {
+			name = "domesticpanel_bg_bottom"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_country_diplomacy_view_bg_bottom_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_country_diplomacy_view_bg_bottom_huge" }
+		}
+		listboxType = {
+			name = "provincelist"
+			if_resolution = { min_height = 868 max_height = 1439 size = { x = 205 y = 540 } }
+			if_resolution = { min_height = 1440 size = { x = 205 y = 900 } }
+		}
+		windowType = {
+			name = "vassal_select_window"
+			listboxType = {
+				name = "vassal_select_list"
+				if_resolution = { min_height = 868 max_height = 1439 size = { x = 425 y = 500 } }
+				if_resolution = { min_height = 1440 size = { x = 425 y = 680 } }
+			}
+		}
+	}
+}
+"#;
+        let dip_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("diplomacy")).copied().unwrap();
+        let dip_out = transform_dead_zone_panel(dip_spec.gui_path, dip_sample, dip_spec, vp, 24);
+        assert!(dip_out.contains("size = { x = 205 y = 637 }"), "{dip_out}");
+        assert!(dip_out.contains("size = { x = 425 y = 500 }"), "vassal_select_window must stay untouched: {dip_out}");
+
+        // Macrobuilder: zeroes both scaling_min_inc (preventing +304 overflow), shifts content_list/force_limit by bg_delta=199,
+        // preserves top action_type_list/action_list.y, and expands states_tab_edicts listbox.
+        let mac_sample = r#"
+guiTypes = {
+	positionType = { name = "macrobuildview_scaling_large_min_inc" position = { x = 900 y = 304 } }
+	positionType = { name = "macrobuildview_scaling_huge_min_inc" position = { x = 1440 y = 304 } }
+	windowType = {
+		name = "macro_build_interface"
+		iconType = {
+			name = "background"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_macrobuild_view_bg_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_macrobuild_view_bg_huge" }
+		}
+		listboxType = {
+			name = "action_type_list"
+			if_resolution = { min_height = 868 max_height = 1439 position = { x = 26 y = 40 } size = { x = 264 y = 136 } }
+			if_resolution = { min_height = 1440 position = { x = 26 y = 39 } size = { x = 264 y = 250 } }
+		}
+		listboxType = {
+			name = "action_list"
+			if_resolution = { min_height = 868 max_height = 1439 position = { x = 17 y = 225 } size = { x = 369 y = 232 } }
+			if_resolution = { min_height = 1440 position = { x = 17 y = 314 } size = { x = 369 y = 792 } }
+		}
+		smoothListboxType = {
+			name = "content_list"
+			if_resolution = { min_height = 868 max_height = 1439 size = { x = 400 y = 426 } }
+			if_resolution = { min_height = 1440 size = { x = 400 y = 1074 } }
+		}
+		instantTextBoxType = {
+			name = "force_limit"
+			if_resolution = { min_height = 868 max_height = 1439 position = { x = 28 y = 526 } }
+			if_resolution = { min_height = 1440 position = { x = 28 y = 1178 } }
+		}
+		windowType = {
+			name = "states_tab_edicts"
+			smoothListboxType = {
+				name = "listbox"
+				size = { x = 393 y = 415 }
+			}
+		}
+	}
+}
+"#;
+        let mac_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("macrobuild")).copied().unwrap();
+        let mac_out = transform_dead_zone_panel(mac_spec.gui_path, mac_sample, mac_spec, vp, 24);
+        assert!(mac_out.contains("position = { x = 900 y = 0 }"), "{mac_out}");
+        assert!(mac_out.contains("position = { x = 1440 y = 0 }"), "{mac_out}");
+        assert!(mac_out.contains("position = { x = 26 y = 39 } size = { x = 264 y = 250 }"), "{mac_out}");
+        assert!(mac_out.contains("position = { x = 17 y = 314 } size = { x = 369 y = 593 }"), "{mac_out}");
+        assert!(mac_out.contains("size = { x = 400 y = 875 }"), "{mac_out}");
+        assert!(mac_out.contains("position = { x = 28 y = 979 }"), "{mac_out}");
+        assert!(mac_out.contains("size = { x = 393 y = 836 }"), "{mac_out}");
     }
 
     #[test]

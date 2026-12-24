@@ -1008,9 +1008,15 @@ pub fn sync_pending() {
     }
 }
 
+fn dims_match_adaptive_spec(w: u32, h: u32, spec: AdaptiveBgSpec) -> bool {
+    let w_ok = w == spec.orig_w || w == spec.orig_w.next_multiple_of(4);
+    let h_ok = h == spec.orig_h || h == spec.orig_h.next_multiple_of(4);
+    w_ok && h_ok
+}
+
 fn has_adaptive_bg_size(w: u32, h: u32) -> bool {
     let map = ADAPTIVE_BGS.read().unwrap_or_else(|e| e.into_inner());
-    map.values().any(|s| s.orig_w == w && s.orig_h == h)
+    map.values().any(|&s| dims_match_adaptive_spec(w, h, s))
 }
 
 /// Attempts to vertically crop a registered `_huge` panel background texture
@@ -1060,7 +1066,7 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
                 break;
             };
             let stem = stem_without_extension(&normalize_rel_path(&String::from_utf8_lossy(&name_bytes))).to_string();
-            if let Some(&spec) = specs.get(&stem).filter(|s| s.orig_w == w && s.orig_h == h) {
+            if let Some(&spec) = specs.get(&stem).filter(|&&s| dims_match_adaptive_spec(w, h, s)) {
                 if let Ok(orig_tex) = m.ptr(wrapper) {
                     if orig_tex != 0 {
                         matched = Some((slot, orig_tex, stem, spec));
@@ -1366,5 +1372,11 @@ mod tests {
         // Rejects non-shrinking or overly short targets.
         assert_eq!(compute_vertical_slice(1000, 1000, 100, false), None);
         assert_eq!(compute_vertical_slice(1000, 120, 100, false), None);
+
+        // DXT-rounded dimensions match their unrounded DDS header spec.
+        let dxt_spec = AdaptiveBgSpec { orig_w: 543, orig_h: 918, target_h: 670, bottom_keep: 100 };
+        assert!(dims_match_adaptive_spec(543, 918, dxt_spec));
+        assert!(dims_match_adaptive_spec(544, 920, dxt_spec));
+        assert!(!dims_match_adaptive_spec(540, 918, dxt_spec));
     }
 }
