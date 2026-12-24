@@ -118,6 +118,9 @@ pub struct AdaptiveBgSpec {
 static ADAPTIVE_BGS: LazyLock<RwLock<HashMap<String, AdaptiveBgSpec>>> = LazyLock::new(Default::default);
 static ADAPTIVE_BG_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ADAPTIVE_BG_APPLIED: AtomicU64 = AtomicU64::new(0);
+/// `wrapper -> adapted IDirect3DTexture9*` so full-height sliced panel
+/// backgrounds are never re-sliced on subsequent `get_texture_desc` calls.
+static ADAPTED_BG_WRAPPERS: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
 
 static PACK_INDEX: LazyLock<RwLock<PackIndex>> = LazyLock::new(Default::default);
 static PACK_INDEX_NON_EMPTY: AtomicBool = AtomicBool::new(false);
@@ -1020,10 +1023,18 @@ fn has_adaptive_bg_size(w: u32, h: u32) -> bool {
 }
 
 /// Attempts to vertically crop a registered `_huge` panel background texture
-/// in place on the GPU via two 1:1 `StretchRect` copies (keeping ornate top
-/// and bottom borders untouched), updating `entry.dimensions` and `*out` so
-/// `CSpriteType` immediately builds its quad mesh at the exact adapted height.
-fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool {
+/// in place on the GPU via two 1:1 `StretchRect` copies onto a same-size
+/// `w × h` render target (keeping ornate top and bottom borders at exact 1:1
+/// pixels inside `0..dst_h`, and clearing the unused `dst_h..h` tail to
+/// transparent black so EU4's fixed `w × h` sprite quad never stretches it).
+fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32) -> bool {
+    let cur_d3d_tex = unsafe { *(wrapper as *const usize) };
+    if cur_d3d_tex == 0 {
+        return false;
+    }
+    if ADAPTED_BG_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).get(&wrapper).copied() == Some(cur_d3d_tex) {
+        return false;
+    }
     let Some(m) = eu4_harmony_core_native::memory() else {
         return false;
     };
@@ -1085,7 +1096,7 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
     let Ok((device, max_w, max_h)) = verify_device(raw_device) else {
         return false;
     };
-    if w > max_w || spec.target_h > max_h {
+    if w > max_w || h > max_h {
         return false;
     }
     let mut caps = D3DCAPS9::default();
@@ -1114,11 +1125,13 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
         return false;
     };
 
+    // Keep the texture's full original `(w, h)` canvas so EU4's `CSpriteType`
+    // quad renders `0..dst_h` at exact 1:1 scale without stretching it back to
+    // `h`, while rows `dst_h..h` remain transparent (`0x00000000`).
     let mut dst_tex: Option<IDirect3DTexture9> = None;
-    if let Err(e) =
-        unsafe { device.CreateTexture(w, dst_h, 1, D3DUSAGE_RENDERTARGET as u32, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &mut dst_tex, std::ptr::null_mut()) }
+    if let Err(e) = unsafe { device.CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET as u32, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &mut dst_tex, std::ptr::null_mut()) }
     {
-        log!("hd_textures: adaptive bg CreateTexture({w}x{dst_h}) failed for {stem}: {e}");
+        log!("hd_textures: adaptive bg CreateTexture({w}x{h}) failed for {stem}: {e}");
         return false;
     }
     let Some(dst_tex) = dst_tex else {
@@ -1127,6 +1140,10 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
     let Ok(dst_surf) = (unsafe { dst_tex.GetSurfaceLevel(0) }) else {
         return false;
     };
+    if let Err(e) = unsafe { device.ColorFill(&dst_surf, std::ptr::null(), 0) } {
+        log!("hd_textures: adaptive bg ColorFill failed for {stem}: {e}");
+        return false;
+    }
     let top_rect = RECT { left: 0, top: 0, right: w as i32, bottom: top_h as i32 };
     let bot_src_rect = RECT { left: 0, top: src_bot_y as i32, right: w as i32, bottom: h as i32 };
     let bot_dst_rect = RECT { left: 0, top: top_h as i32, right: w as i32, bottom: (top_h + bot_h) as i32 };
@@ -1154,9 +1171,7 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
         }
         let new_raw = dst_tex.into_raw();
         unsafe { *(wrapper as *mut *mut c_void) = new_raw };
-        if let Ok(Some(entry)) = entries.get(m, slot, MOST) {
-            let _ = entry.dimensions().write_array(m, [w, dst_h]);
-        }
+        ADAPTED_BG_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper, new_raw as usize);
         EVALUATED_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper, new_raw as usize);
         orig_tex_addr as *mut c_void
     };
@@ -1164,12 +1179,8 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
     if !old_to_release.is_null() {
         unsafe { drop(IDirect3DTexture9::from_raw(old_to_release)) };
     }
-    unsafe {
-        *out = w;
-        *out.add(1) = dst_h;
-    }
     ADAPTIVE_BG_APPLIED.fetch_add(1, Ordering::Relaxed);
-    log!("hd_textures: adapted panel bg {stem} {w}x{h} -> {w}x{dst_h} (top={top_h}, bot={bot_h})");
+    log!("hd_textures: adapted panel bg {stem} {w}x{h} -> visible {w}x{dst_h} (top={top_h}, bot={bot_h}, transparent_tail={})", h.saturating_sub(dst_h));
     true
 }
 
@@ -1191,7 +1202,7 @@ unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
     }
     if ADAPTIVE_BG_COUNT.load(Ordering::Acquire) > 0 {
         let (w, h) = unsafe { (*out, *out.add(1)) };
-        if w > 0 && h > 0 && has_adaptive_bg_size(w, h) && try_apply_adaptive_bg(wrapper, w, h, out) {
+        if w > 0 && h > 0 && has_adaptive_bg_size(w, h) && try_apply_adaptive_bg(wrapper, w, h) {
             return;
         }
     }
@@ -1209,6 +1220,9 @@ unsafe extern "C" fn release_texture(wrapper: usize) {
                 ACTIVE_VRAM_BYTES.fetch_sub(removed.vram_bytes, Ordering::Relaxed);
                 HD_ACTIVE_COUNT.store(logical.len(), Ordering::Release);
             }
+        }
+        if ADAPTIVE_BG_COUNT.load(Ordering::Acquire) > 0 {
+            ADAPTED_BG_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&wrapper);
         }
         if PACK_INDEX_NON_EMPTY.load(Ordering::Acquire) {
             EVALUATED_WRAPPERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&wrapper);

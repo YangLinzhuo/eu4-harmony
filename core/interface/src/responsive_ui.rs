@@ -903,8 +903,11 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
                 let base_a = a.open + 1;
                 let parent = a.parent_name.as_deref().unwrap_or("");
 
-                if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "size"), find_xy_pair(body_b, "size")) {
+                if let (Some((ya_s, ya_e, xa, ya)), Some((_, _, xb, yb))) = (find_xy_pair(body_a, "size"), find_xy_pair(body_b, "size")) {
                     if ya != yb {
+                        if xa != xb {
+                            push_xy_x_edit(body_a, base_a, "size", xb, &mut edits);
+                        }
                         let ny = if spec.keep_huge_size_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
                             yb
                         } else {
@@ -914,8 +917,11 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
                         coords_scaled += 1;
                     }
                 }
-                if let (Some((ya_s, ya_e, _xa, ya)), Some((_, _, _xb, yb))) = (find_xy_pair(body_a, "position"), find_xy_pair(body_b, "position")) {
+                if let (Some((ya_s, ya_e, xa, ya)), Some((_, _, xb, yb))) = (find_xy_pair(body_a, "position"), find_xy_pair(body_b, "position")) {
                     if ya != yb {
+                        if xa != xb {
+                            push_xy_x_edit(body_a, base_a, "position", xb, &mut edits);
+                        }
                         let ny = if spec.keep_huge_pos_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
                             yb
                         } else {
@@ -1431,6 +1437,11 @@ guiTypes = {
 			if_resolution = { min_height = 1440 spriteType = "GFX_country_diplomacy_view_bg_bottom_huge" }
 		}
 		listboxType = {
+			name = "diploopinion_list"
+			if_resolution = { min_height = 868 max_height = 1439 size = { x = 230 y = 141 } }
+			if_resolution = { min_height = 1440 size = { x = 240 y = 503 } }
+		}
+		listboxType = {
 			name = "provincelist"
 			if_resolution = { min_height = 868 max_height = 1439 size = { x = 205 y = 540 } }
 			if_resolution = { min_height = 1440 size = { x = 205 y = 900 } }
@@ -1450,6 +1461,7 @@ guiTypes = {
         let dip_out = transform_dead_zone_panel(dip_spec.gui_path, dip_sample, dip_spec, vp, 24);
         assert!(dip_out.contains("position = { x = 868 y = 304 }"), "{dip_out}");
         assert!(!dip_out.contains("x = 1440"), "{dip_out}");
+        assert!(dip_out.contains("size = { x = 240 y = 240 }"), "diploopinion_list must adopt huge x=240: {dip_out}");
         assert!(dip_out.contains("size = { x = 205 y = 637 }"), "{dip_out}");
         assert!(dip_out.contains("size = { x = 425 y = 500 }"), "vassal_select_window must stay untouched: {dip_out}");
 
