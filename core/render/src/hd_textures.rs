@@ -1105,7 +1105,12 @@ fn try_apply_adaptive_bg(wrapper: usize, w: u32, h: u32, out: *mut u32) -> bool 
         return false;
     }
     let is_dxt = matches!(src_desc.Format, D3DFMT_DXT1 | D3DFMT_DXT2 | D3DFMT_DXT3 | D3DFMT_DXT4 | D3DFMT_DXT5);
-    let Some((top_h, src_bot_y, bot_h, dst_h)) = compute_vertical_slice(h, spec.target_h, spec.bottom_keep, is_dxt) else {
+    if is_dxt {
+        // D3D9 `StretchRect` rejects DXTn -> A8R8G8B8 render-target copies
+        // (`D3DERR_INVALIDCALL`); only uncompressed panel backgrounds use GPU slicing.
+        return false;
+    }
+    let Some((top_h, src_bot_y, bot_h, dst_h)) = compute_vertical_slice(h, spec.target_h, spec.bottom_keep, false) else {
         return false;
     };
 

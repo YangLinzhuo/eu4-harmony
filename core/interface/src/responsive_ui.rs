@@ -155,7 +155,7 @@ const DEAD_ZONE_PANELS: &[DeadZonePanelSpec] = &[
         scaling_inc: Some(ScalingIncRule {
             large_name: "countrydecisionsview_scaling_large_min_inc",
             huge_name: "countrydecisionsview_scaling_huge_min_inc",
-            huge_inc_y: Some(314),
+            huge_inc_y: None,
             keep_inc_constant: false,
         }),
         bg_rules: &[PanelBgRule {
@@ -223,7 +223,7 @@ const DEAD_ZONE_PANELS: &[DeadZonePanelSpec] = &[
     DeadZonePanelSpec {
         gui_path: "interface/countrystabilityview.gui",
         main_window: "countrystabilityview",
-        skip_subwindows: &[],
+        skip_subwindows: &["manage_overext_window", "cv_governmentrebels_handlerebels"],
         keep_huge_pos_widgets: &[],
         keep_huge_size_widgets: &[],
         bg_screen_top: 130,
@@ -235,32 +235,14 @@ const DEAD_ZONE_PANELS: &[DeadZonePanelSpec] = &[
             huge_inc_y: Some(288),
             keep_inc_constant: true,
         }),
-        bg_rules: &[
-            PanelBgRule {
-                large_sprite: "GFX_country_government_view_bg_large",
-                huge_sprite: "GFX_country_government_view_bg_huge",
-                huge_tex_stem: "gfx/interface/country_government_view_bg_huge",
-                orig_w: 610,
-                huge_h: 1294,
-                bottom_keep: 180,
-            },
-            PanelBgRule {
-                large_sprite: "GFX_rebels_handle_them_bg_large",
-                huge_sprite: "GFX_rebels_handle_them_bg_huge",
-                huge_tex_stem: "gfx/interface/rebels_handle_them_bg_huge",
-                orig_w: 610,
-                huge_h: 1294,
-                bottom_keep: 180,
-            },
-            PanelBgRule {
-                large_sprite: "GFX_govReb_overext_bg_large",
-                huge_sprite: "GFX_govReb_overext_bg_huge",
-                huge_tex_stem: "gfx/interface/country_governments_rebels_view_overext_bg_huge",
-                orig_w: 543,
-                huge_h: 918,
-                bottom_keep: 100,
-            },
-        ],
+        bg_rules: &[PanelBgRule {
+            large_sprite: "GFX_country_government_view_bg_large",
+            huge_sprite: "GFX_country_government_view_bg_huge",
+            huge_tex_stem: "gfx/interface/country_government_view_bg_huge",
+            orig_w: 610,
+            huge_h: 1294,
+            bottom_keep: 180,
+        }],
     },
 ];
 
@@ -880,9 +862,12 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
         None => bg_delta,
         Some(rule) if rule.keep_inc_constant => {
             if let Some(inc_y) = rule.huge_inc_y {
+                // Lower `x` to 868 on both `large` and `huge` so EU4 C++ enters
+                // its `_huge` branch and binds the GPU-sliced `_huge` background
+                // instead of reverting the sprite back to `_large` at runtime.
                 for name in [rule.large_name, rule.huge_name] {
-                    if let Some((ys, ye)) = find_named_block_xy_y(text, "positionType", name, "position") {
-                        edits.push((ys, ye, inc_y.to_string()));
+                    if push_named_block_xy_edits(text, "positionType", name, "position", 868, inc_y, &mut edits) {
+                        coords_scaled += 1;
                     }
                 }
             }
@@ -897,8 +882,7 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
                 None => (0, bg_delta),
             };
             for name in [rule.large_name, rule.huge_name] {
-                if let Some((ys, ye)) = find_named_block_xy_y(text, "positionType", name, "position") {
-                    edits.push((ys, ye, inc_new.to_string()));
+                if push_named_block_xy_edits(text, "positionType", name, "position", 868, inc_new, &mut edits) {
                     coords_scaled += 1;
                 }
             }
@@ -1091,11 +1075,15 @@ fn find_named_block(text: &str, kind: &str, target_name: &str) -> Option<(usize,
     None
 }
 
-fn find_named_block_xy_y(text: &str, kind: &str, name: &str, prop: &str) -> Option<(usize, usize)> {
-    let (open, close) = find_named_block(text, kind, name)?;
+fn push_named_block_xy_edits(text: &str, kind: &str, name: &str, prop: &str, new_x: i32, new_y: i32, edits: &mut Vec<(usize, usize, String)>) -> bool {
+    let Some((open, close)) = find_named_block(text, kind, name) else {
+        return false;
+    };
     let body = &text[open + 1..close];
-    let (ys, ye, _, _) = find_xy_pair(body, prop)?;
-    Some((open + 1 + ys, open + 1 + ye))
+    let base = open + 1;
+    let x_ok = push_xy_x_edit(body, base, prop, new_x, edits);
+    let y_ok = push_xy_y_edit(body, base, prop, new_y, edits);
+    x_ok || y_ok
 }
 
 /// Replaces `x` inside `prop = { x = ... y = ... }` within `block_body`
@@ -1375,9 +1363,10 @@ guiTypes = {
         let vp = Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" };
         let out = transform_dead_zone_panel(spec.gui_path, sample, spec, vp, 24);
         // target_h = 1176 - 130 = 1046, bg_delta = 1319 - 1046 = 273 -> inc_new = 328 - 273 = 55, widget_delta = 0.
+        // Both scaling thresholds drop to x = 868 so C++ enters the _huge branch and binds the GPU-sliced _huge bg.
         assert!(out.contains("spriteType = \"GFX_country_subject_bg_huge\""), "{out}");
-        assert!(out.contains("position = { x = 900 y = 55 }"), "{out}");
-        assert!(out.contains("position = { x = 1440 y = 55 }"), "{out}");
+        assert!(out.contains("position = { x = 868 y = 55 }"), "{out}");
+        assert!(!out.contains("x = 1440"), "{out}");
         assert!(out.contains("size = { x = 520 y = 648 }"), "{out}");
         // Vassal (830+55=885) and colony (865+55=920) remain 35px apart, total (915+55=970) stays inside 1021px panel.
         assert!(out.contains("position = { x = 209 y = 865 }"), "{out}");
@@ -1459,6 +1448,8 @@ guiTypes = {
 "#;
         let dip_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("diplomacy")).copied().unwrap();
         let dip_out = transform_dead_zone_panel(dip_spec.gui_path, dip_sample, dip_spec, vp, 24);
+        assert!(dip_out.contains("position = { x = 868 y = 304 }"), "{dip_out}");
+        assert!(!dip_out.contains("x = 1440"), "{dip_out}");
         assert!(dip_out.contains("size = { x = 205 y = 637 }"), "{dip_out}");
         assert!(dip_out.contains("size = { x = 425 y = 500 }"), "vassal_select_window must stay untouched: {dip_out}");
 
@@ -1507,8 +1498,8 @@ guiTypes = {
 "#;
         let mac_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("macrobuild")).copied().unwrap();
         let mac_out = transform_dead_zone_panel(mac_spec.gui_path, mac_sample, mac_spec, vp, 24);
-        assert!(mac_out.contains("position = { x = 900 y = 0 }"), "{mac_out}");
-        assert!(mac_out.contains("position = { x = 1440 y = 0 }"), "{mac_out}");
+        assert!(mac_out.contains("position = { x = 868 y = 0 }"), "{mac_out}");
+        assert!(!mac_out.contains("x = 1440"), "{mac_out}");
         assert!(mac_out.contains("position = { x = 26 y = 39 } size = { x = 264 y = 250 }"), "{mac_out}");
         assert!(mac_out.contains("position = { x = 17 y = 314 } size = { x = 369 y = 593 }"), "{mac_out}");
         assert!(mac_out.contains("size = { x = 400 y = 875 }"), "{mac_out}");
