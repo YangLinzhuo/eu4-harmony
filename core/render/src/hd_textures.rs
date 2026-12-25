@@ -144,14 +144,15 @@ static TOTAL_FAILED: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_VRAM_BYTES: AtomicU64 = AtomicU64::new(0);
 static SCALE_SKIP_LOGGED: AtomicBool = AtomicBool::new(false);
 
-fn activation_mode_from_env() -> ActivationMode {
+fn activation_mode(enabled_setting: bool) -> ActivationMode {
     match std::env::var("EU4_HARMONY_HD_TEXTURES") {
         Ok(val) => match val.trim().to_ascii_lowercase().as_str() {
             "0" | "false" | "off" | "no" => ActivationMode::Disabled,
             "force" | "always" | "2" => ActivationMode::Forced,
             _ => ActivationMode::Auto,
         },
-        Err(_) => ActivationMode::Auto,
+        Err(_) if enabled_setting => ActivationMode::Auto,
+        Err(_) => ActivationMode::Disabled,
     }
 }
 
@@ -282,8 +283,8 @@ fn build_pack_index(roots: &[PathBuf], mode: ActivationMode) -> PackIndex {
 /// Discovers and indexes external HD UI texture packs under
 /// `<game_dir>/eu4-harmony/hd_textures` and `<user_dir>/eu4-harmony/hd_textures`.
 /// Called once during deferred startup before shader/UI splice planning.
-pub fn init(game_dir: &Path, user_dir: &Path) {
-    let mode = activation_mode_from_env();
+pub fn init(game_dir: &Path, user_dir: &Path, enabled_setting: bool) {
+    let mode = activation_mode(enabled_setting);
     let roots = [game_dir.join("eu4-harmony").join("hd_textures"), user_dir.join("eu4-harmony").join("hd_textures")];
     let index = build_pack_index(&roots, mode);
     let count = index.by_stem.len();
@@ -295,7 +296,7 @@ pub fn init(game_dir: &Path, user_dir: &Path) {
         SYNC_DIRTY.store(true, Ordering::Release);
         log!("hd_textures: indexed {count} HD UI texture(s) from {packs} pack(s) (mode={mode:?})");
     } else if mode == ActivationMode::Disabled {
-        log!("hd_textures: disabled via EU4_HARMONY_HD_TEXTURES");
+        log!("hd_textures: disabled by settings or EU4_HARMONY_HD_TEXTURES");
     } else {
         log!("hd_textures: no HD UI texture packs found in {} or {}", roots[0].display(), roots[1].display());
     }
@@ -305,7 +306,7 @@ pub fn init(game_dir: &Path, user_dir: &Path) {
 pub fn status_line() -> Option<String> {
     let index = PACK_INDEX.read().unwrap_or_else(|e| e.into_inner());
     match index.mode {
-        Some(ActivationMode::Disabled) => Some("HD UI textures: disabled (EU4_HARMONY_HD_TEXTURES)".to_string()),
+        Some(ActivationMode::Disabled) => Some("HD UI textures: disabled".to_string()),
         Some(mode) if !index.by_stem.is_empty() => {
             Some(format!("HD UI textures: {} indexed from {} pack(s) ({mode:?})", index.by_stem.len(), index.pack_count))
         }

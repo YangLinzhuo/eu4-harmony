@@ -77,6 +77,7 @@ fn wire_all() {
         settings::Listener::CameraZoom => {
             tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step, current.zoom_in_center, current.zoom_out_center)
         }
+        settings::Listener::ResponsiveUi => interface::responsive_ui::set_popup_clamping(current.clamp_popups),
     });
     settings::set_game_settings_saver(|saved| render::vsync::save_from_main_menu(saved.vsync));
 

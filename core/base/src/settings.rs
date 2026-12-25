@@ -309,6 +309,14 @@ pub struct Settings {
     pub zoom_in_center: ZoomCenter,
     /// What zooming out with the mouse wheel stays centered on (`cursor` or `screen`).
     pub zoom_out_center: ZoomCenter,
+    /// Whether tall panels and cramped trade columns adapt to the live logical
+    /// screen height at startup.
+    pub responsive_ui: bool,
+    /// Whether top-level pop-up windows are clamped inside the live logical
+    /// viewport and below the top bar when shown.
+    pub clamp_popups: bool,
+    /// Whether external HD UI texture packs replace 1× UI textures at `gui_scale > 1.0`.
+    pub hd_ui_textures: bool,
     /// Whether every track is brought to the same loudness (GLOSSARY:
     /// Loudness normalization; docs/game/program/loading.md).
     pub music_loudness: bool,
@@ -416,6 +424,8 @@ pub enum Listener {
     Drawing,
     /// The map camera's wheel zoom.
     CameraZoom,
+    /// Responsive UI runtime popup viewport clamping.
+    ResponsiveUi,
 }
 
 static LISTENER_HOOK: OnceLock<fn(Listener, &Settings)> = OnceLock::new();
@@ -485,7 +495,7 @@ impl Page {
 /// Every [`Setting`], in the order the file writes them and each page of
 /// the settings window shows them; those on the language and fonts page show
 /// after the map's font. Their defaults are [`Settings::default`]'s.
-pub static SETTINGS: [Setting; 19] = [
+pub static SETTINGS: [Setting; 22] = [
     Setting {
         key: "map_outline",
         page: Page::LanguageFonts,
@@ -614,6 +624,27 @@ pub static SETTINGS: [Setting; 19] = [
         page: Page::Display,
         shows: Shows::ZoomCenter { label: "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER", field: field!(zoom_out_center) },
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+        storage: Storage::Harmony,
+    },
+    Setting {
+        key: "responsive_ui",
+        page: Page::Display,
+        shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_RESPONSIVE_UI", field: field!(responsive_ui) },
+        effect: Effect::NextStart,
+        storage: Storage::Harmony,
+    },
+    Setting {
+        key: "clamp_popups",
+        page: Page::Display,
+        shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_CLAMP_POPUPS", field: field!(clamp_popups) },
+        effect: Effect::WhenSaved { tells: Some(Listener::ResponsiveUi) },
+        storage: Storage::Harmony,
+    },
+    Setting {
+        key: "hd_ui_textures",
+        page: Page::Display,
+        shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_HD_UI_TEXTURES", field: field!(hd_ui_textures) },
+        effect: Effect::NextStart,
         storage: Storage::Harmony,
     },
     Setting {
@@ -938,6 +969,9 @@ impl Default for Settings {
             zoom_step: DEFAULT_ZOOM_STEP,
             zoom_in_center: ZoomCenter::Cursor,
             zoom_out_center: ZoomCenter::Cursor,
+            responsive_ui: true,
+            clamp_popups: true,
+            hd_ui_textures: true,
             music_loudness: true,
             music_leveling: false,
             remote_control: false,
@@ -1536,6 +1570,9 @@ mod tests {
             zoom_step: 145,
             zoom_in_center: ZoomCenter::Screen,
             zoom_out_center: ZoomCenter::Screen,
+            responsive_ui: false,
+            clamp_popups: false,
+            hd_ui_textures: false,
             music_loudness: false,
             music_leveling: true,
             remote_control: true,
@@ -1543,7 +1580,7 @@ mod tests {
         assert_eq!(Settings::parse(&custom.render()), custom);
         assert!(custom.render().starts_with("language=\"braz_por\"\nbody_font=\"SimSun\"\nbody_weight=700\nbody_size=115\n"));
         assert!(custom.render().ends_with(
-            "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nzoom_in_center=screen\nzoom_out_center=screen\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
+            "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nzoom_in_center=screen\nzoom_out_center=screen\nresponsive_ui=no\nclamp_popups=no\nhd_ui_textures=no\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
         ));
         assert!(!custom.render().contains("vsync="));
         assert!(custom.render().contains("\nheading_font=\"Microsoft YaHei\"\nheading_weight=700\nheading_size=90\n"));
@@ -1560,7 +1597,7 @@ mod tests {
         assert_eq!(following.render().lines().next(), Some("language=\"english\""));
         assert_eq!(
             following.render(),
-            "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nzoom_in_center=cursor\nzoom_out_center=cursor\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
+            "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nzoom_in_center=cursor\nzoom_out_center=cursor\nresponsive_ui=yes\nclamp_popups=yes\nhd_ui_textures=yes\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
         );
         assert!(!following.render().contains("vsync"));
         assert!(!following.render().contains("_font"));
@@ -1741,8 +1778,11 @@ mod tests {
         current.take_immediate(&Settings { language: Some(Language::German), body_font: Some(Face::regular("SimSun")), ..Settings::default() }, false);
         assert_eq!(current, Settings::default());
         // Each part is told once; in-game saves never re-notify Achievements.
-        assert_eq!(listeners(false), [Listener::GameSpeed, Listener::Achievements, Listener::Drawing, Listener::CameraZoom, Listener::Sound]);
-        assert_eq!(listeners(true), [Listener::GameSpeed, Listener::Drawing, Listener::CameraZoom, Listener::Sound]);
+        assert_eq!(
+            listeners(false),
+            [Listener::GameSpeed, Listener::Achievements, Listener::Drawing, Listener::CameraZoom, Listener::ResponsiveUi, Listener::Sound]
+        );
+        assert_eq!(listeners(true), [Listener::GameSpeed, Listener::Drawing, Listener::CameraZoom, Listener::ResponsiveUi, Listener::Sound]);
 
         // Saving in-game preserves pending next-start and main-menu-only choices.
         let existing = Settings {

@@ -442,8 +442,8 @@ fn apply_ini_text(cfg: &mut Config, text: &str) {
     }
 }
 
-fn load_config(game_dir: &Path, user_dir: &Path) -> Config {
-    let mut cfg = Config::default();
+fn load_config(game_dir: &Path, user_dir: &Path, enabled_setting: bool, clamp_setting: bool) -> Config {
+    let mut cfg = Config { enabled: enabled_setting, clamp_popups: clamp_setting, ..Config::default() };
     for dir in [game_dir, user_dir] {
         let path = dir.join("eu4-harmony").join("responsive_ui.ini");
         if let Ok(text) = fs::read_to_string(&path) {
@@ -658,8 +658,8 @@ fn resolve_viewport(cfg: Config) -> Viewport {
 
 /// Initializes responsive UI configuration and fallback settings-based viewport
 /// during startup (before `.gui` splicing runs).
-pub fn init(game_dir: &Path, user_dir: &Path) {
-    let cfg = load_config(game_dir, user_dir);
+pub fn init(game_dir: &Path, user_dir: &Path, enabled_setting: bool, clamp_setting: bool) {
+    let cfg = load_config(game_dir, user_dir, enabled_setting, clamp_setting);
     CLAMP_ENABLED.store(cfg.enabled && cfg.clamp_popups, Ordering::Release);
     let _ = CONFIG.set(cfg);
     let settings_txt = fs::read_to_string(user_dir.join("settings.txt")).ok();
@@ -668,6 +668,16 @@ pub fn init(game_dir: &Path, user_dir: &Path) {
     let _ = FALLBACK_VIEWPORT.set(fb);
     if !cfg.enabled {
         log!("responsive_ui: disabled by configuration");
+    }
+}
+
+/// Updates live runtime popup viewport clamping when the player changes
+/// `clamp_popups` in Harmony Settings (effective immediately, even in-game).
+pub fn set_popup_clamping(enabled: bool) {
+    let effective = enabled && CONFIG.get().is_none_or(|c| c.enabled);
+    let prev = CLAMP_ENABLED.swap(effective, Ordering::AcqRel);
+    if CONFIG.get().is_some() && prev != effective {
+        log!("responsive_ui: popup viewport clamping {} (via Harmony settings)", if effective { "enabled" } else { "disabled" });
     }
 }
 
@@ -773,19 +783,21 @@ pub fn plan(plan: &mut Plan) {
                 }),
             },
         );
-        plan.add_to_every(
-            "interface/",
-            ".gui",
-            wants_window_catalog,
-            Addition::DynamicEdit {
-                what: "catalog top-level popup window geometry for viewport clamping",
-                edit: Arc::new(move |_path, text| {
-                    record_gui_windows(text);
-                    Ok(text.to_string())
-                }),
-            },
-        );
     }
+    // Always catalog top-level popup geometry (read-only; PhysFS rewinds the
+    // handle unchanged) so enabling `clamp_popups` mid-game works immediately.
+    plan.add_to_every(
+        "interface/",
+        ".gui",
+        wants_window_catalog,
+        Addition::DynamicEdit {
+            what: "catalog top-level popup window geometry for viewport clamping",
+            edit: Arc::new(move |_path, text| {
+                record_gui_windows(text);
+                Ok(text.to_string())
+            }),
+        },
+    );
 }
 
 /// Finds the matching `}` for an opening `{` at `open_idx` while skipping `#`

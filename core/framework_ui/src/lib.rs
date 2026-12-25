@@ -1651,13 +1651,16 @@ mod tests {
         for (page, widgets) in Page::ALL.into_iter().zip(&pages) {
             let content: Vec<&Widget> = widgets.iter().filter(|w| !matches!(w, Widget::PageHeader(_) | Widget::Divider)).collect();
             if page == Page::Display {
-                assert_eq!(content.len(), 6);
+                assert_eq!(content.len(), 9);
                 assert!(matches!(content[0], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "frame_rate_limit", .. })));
                 assert!(matches!(content[1], Widget::Toggle { id: "vsync", .. }));
                 assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
                 assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
                 assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
                 assert!(matches!(content[5], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
+                assert!(matches!(content[6], Widget::Toggle { id: "responsive_ui", .. }));
+                assert!(matches!(content[7], Widget::Toggle { id: "clamp_popups", .. }));
+                assert!(matches!(content[8], Widget::Toggle { id: "hd_ui_textures", .. }));
             } else if page == Page::GameSpeed {
                 assert_eq!(content.len(), 5);
                 for (i, widget) in content.iter().enumerate() {
@@ -1793,6 +1796,9 @@ mod tests {
             "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER" => "Map zoom-out center".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_CENTER_CURSOR" => "Mouse cursor".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_CENTER_SCREEN" => "Screen center".to_string(),
+            "EU4HARMONY_SETTINGS_RESPONSIVE_UI" => "Responsive UI".to_string(),
+            "EU4HARMONY_SETTINGS_CLAMP_POPUPS" => "Clamp pop-ups".to_string(),
+            "EU4HARMONY_SETTINGS_HD_UI_TEXTURES" => "HD UI textures".to_string(),
             _ => key.to_string(),
         };
 
