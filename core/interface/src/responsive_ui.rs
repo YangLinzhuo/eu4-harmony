@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Config {
@@ -368,14 +368,42 @@ const HUD_BLOCKLIST: &[&str] = &[
     "topbar",
 ];
 
+/// Minimum logical viewport for MT3 Province View ultrawide multi-column layout.
+const PROVINCE_MULTICOL_MIN_W: i32 = 1920;
+const PROVINCE_MULTICOL_MIN_H: i32 = 1000;
+/// Rightward drawer dock offsets when an MT3 Column-2 detail tab is visible:
+/// clears the tab width (508px or 678px) + 6px seam + 24px PopDisplay left-edge
+/// buttons (`unpin_everything`/`send_missionaries`) + 2px margin.
+const PROVINCE_TAB_STD_OFFSET: i32 = 540;
+const PROVINCE_TAB_IND_OFFSET: i32 = 710;
+
+#[derive(Clone, Copy, Debug)]
+struct DrawerState {
+    base_x: i32,
+    base_y: i32,
+}
+
+#[derive(Default)]
+struct ProvinceDockState {
+    province_window: Option<(usize, bool)>,
+    /// Live MT3 detail tab windows: `addr -> (dock_offset, last_shown)`.
+    tabs: HashMap<usize, (i32, bool)>,
+    /// Live right-side drawer windows (`buildings_window`, `institutions_window`, etc.).
+    drawers: HashMap<usize, DrawerState>,
+}
+
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static FALLBACK_VIEWPORT: OnceLock<Viewport> = OnceLock::new();
 static VIEWPORT_LOGGED: AtomicBool = AtomicBool::new(false);
 static CLAMP_ENABLED: AtomicBool = AtomicBool::new(false);
 static CLAMPING_NOW: AtomicBool = AtomicBool::new(false);
 static WINDOWS_CLAMPED: AtomicUsize = AtomicUsize::new(0);
+static PROVINCE_MULTICOL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PROVINCE_DOCKING_NOW: AtomicBool = AtomicBool::new(false);
+static PROVINCE_DOCK_MOVES: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_CATALOG: OnceLock<RwLock<HashMap<String, WindowMeta>>> = OnceLock::new();
 static LOGGED_CLAMPS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+static PROVINCE_DOCK: OnceLock<Mutex<ProvinceDockState>> = OnceLock::new();
 
 fn window_catalog() -> &'static RwLock<HashMap<String, WindowMeta>> {
     WINDOW_CATALOG.get_or_init(|| RwLock::new(HashMap::new()))
@@ -383,6 +411,10 @@ fn window_catalog() -> &'static RwLock<HashMap<String, WindowMeta>> {
 
 fn logged_clamps() -> &'static RwLock<HashSet<String>> {
     LOGGED_CLAMPS.get_or_init(|| RwLock::new(HashSet::new()))
+}
+
+fn province_dock() -> &'static Mutex<ProvinceDockState> {
+    PROVINCE_DOCK.get_or_init(|| Mutex::new(ProvinceDockState::default()))
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -687,12 +719,19 @@ pub(crate) fn popup_clamping_enabled() -> bool {
     CLAMP_ENABLED.load(Ordering::Relaxed)
 }
 
-/// Logs responsive UI runtime clamping summary during shutdown.
+/// Fast lock-free check used by `window_ordering`'s visibility hooks before
+/// updating Province View Column-3 drawer docking.
+pub(crate) fn province_docking_active() -> bool {
+    PROVINCE_MULTICOL_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Logs responsive UI runtime clamping and docking summary during shutdown.
 pub fn log_shutdown_stats() {
     let cataloged = WINDOW_CATALOG.get().map_or(0, |c| c.read().unwrap_or_else(|e| e.into_inner()).len());
     let clamped = WINDOWS_CLAMPED.load(Ordering::Relaxed);
-    if cataloged > 0 || clamped > 0 {
-        log!("responsive_ui: session summary: {cataloged} popup/dialog window(s) cataloged, {clamped} overflow clamp(s) applied");
+    let docked = PROVINCE_DOCK_MOVES.load(Ordering::Relaxed);
+    if cataloged > 0 || clamped > 0 || docked > 0 {
+        log!("responsive_ui: session summary: {cataloged} popup/dialog window(s) cataloged, {clamped} overflow clamp(s), {docked} province drawer dock(s)");
     }
 }
 
@@ -746,10 +785,30 @@ pub fn plan(plan: &mut Plan) {
         plan.add(
             &physfs::normalize("interface/outliner.gui"),
             Addition::DynamicEdit {
-                what: "responsive outliner configuration expansion",
+                what: "responsive outliner ultrawide expansion",
                 edit: Arc::new(move |_path, text| {
                     let vp = resolve_viewport(cfg);
                     Ok(transform_outliner_gui(text, vp, cfg.bottom_margin))
+                }),
+            },
+        );
+        plan.add(
+            &physfs::normalize("common/custom_gui/ProvinceViewExtension.txt"),
+            Addition::DynamicEdit {
+                what: "MT3 Province View always-visible overview column",
+                edit: Arc::new(move |_path, text| {
+                    let vp = resolve_viewport(cfg);
+                    Ok(transform_provinceview_extension(text, vp))
+                }),
+            },
+        );
+        plan.add(
+            &physfs::normalize("interface/provinceview.gui"),
+            Addition::DynamicEdit {
+                what: "MT3 Province View ultrawide multi-column layout",
+                edit: Arc::new(move |_path, text| {
+                    let vp = resolve_viewport(cfg);
+                    Ok(transform_provinceview_gui(text, vp))
                 }),
             },
         );
@@ -768,6 +827,13 @@ pub fn plan(plan: &mut Plan) {
             Addition::DynamicEdit {
                 what: "trade node interface numeric column widening",
                 edit: Arc::new(move |_path, text| Ok(transform_trade_interface(text))),
+            },
+        );
+        plan.add(
+            &physfs::normalize("interface/countryeconomyview.gui"),
+            Addition::DynamicEdit {
+                what: "country economy view numeric value widening",
+                edit: Arc::new(move |_path, text| Ok(transform_country_economy_view(text))),
             },
         );
     }
@@ -1519,27 +1585,260 @@ fn transform_trade_interface(text: &str) -> String {
     apply_byte_edits(text, edits)
 }
 
-/// Expands `outliner_configuration` height smoothly on tall logical screens.
-fn transform_outliner_gui(text: &str, vp: Viewport, bottom_margin: i32) -> String {
-    let target_h = (vp.logical_h - bottom_margin - 260).clamp(400, 680);
-    if target_h <= 420 {
-        return text.to_string();
-    }
-    let Some((win_o, win_c)) = find_named_block(text, "windowType", "outliner_configuration") else {
-        return text.to_string();
-    };
-    let win_body = &text[win_o + 1..win_c];
-    let base = win_o + 1;
+/// Widens right-aligned income/expense values in `countryeconomyview.gui`
+/// (`countryeconomyview_listitem`) so large MT3 late-game ducat numbers never clip.
+fn transform_country_economy_view(text: &str) -> String {
     let mut edits = Vec::new();
-    push_xy_y_edit(win_body, base, "size", target_h, &mut edits);
-    if let Some((o, c)) = find_named_block(win_body, "listboxType", "outliner_configuration_list") {
-        push_xy_y_edit(&win_body[o + 1..c], base + o + 1, "size", target_h - 44, &mut edits);
-    }
-    if let Some((o, c)) = find_named_block(win_body, "guiButtonType", "close_button") {
-        push_xy_y_edit(&win_body[o + 1..c], base + o + 1, "position", target_h - 32, &mut edits);
+    if let Some((win_o, win_c)) = find_named_block(text, "windowType", "countryeconomyview_listitem") {
+        let win_body = &text[win_o + 1..win_c];
+        let base = win_o + 1;
+        if let Some((o, c)) = find_named_block(win_body, "instantTextBoxType", "value") {
+            let b = &win_body[o + 1..c];
+            // Keep right edge pinned at 170 + 54 = 224 while giving +26px headroom.
+            if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 170) && extract_int_in_block(b, "maxWidth") == Some(54) {
+                push_xy_x_edit(b, base + o + 1, "position", 144, &mut edits);
+                push_int_prop_edit(b, base + o + 1, "maxWidth", 80, &mut edits);
+            }
+        }
     }
     if !edits.is_empty() {
-        log!("responsive_ui: outliner.gui expanded outliner_configuration height to {target_h}px");
+        log!("responsive_ui: countryeconomyview.gui widened listitem value column (54 -> 80px)");
+    }
+    apply_byte_edits(text, edits)
+}
+
+/// Expands `outliner_configuration` height smoothly on tall logical screens,
+/// widens `outliner_configuration` on ultrawide displays, and reclaims unused
+/// horizontal width inside MT3's 306px Outliner rows so Chinese names don't clip.
+fn transform_outliner_gui(text: &str, vp: Viewport, bottom_margin: i32) -> String {
+    let mut edits = Vec::new();
+    let target_h = (vp.logical_h - bottom_margin - 260).clamp(400, 680);
+    let wide = vp.logical_w >= PROVINCE_MULTICOL_MIN_W;
+
+    if let Some((win_o, win_c)) = find_named_block(text, "windowType", "outliner_configuration") {
+        let win_body = &text[win_o + 1..win_c];
+        let base = win_o + 1;
+        if target_h > 420 {
+            push_xy_y_edit(win_body, base, "size", target_h, &mut edits);
+            if let Some((o, c)) = find_named_block(win_body, "listboxType", "outliner_configuration_list") {
+                push_xy_y_edit(&win_body[o + 1..c], base + o + 1, "size", target_h - 44, &mut edits);
+            }
+            if let Some((o, c)) = find_named_block(win_body, "guiButtonType", "close_button") {
+                push_xy_y_edit(&win_body[o + 1..c], base + o + 1, "position", target_h - 32, &mut edits);
+            }
+        }
+        if wide && find_xy_pair(win_body, "size").is_some_and(|(_, _, x, _)| x == 205) {
+            push_xy_x_edit(win_body, base, "size", 260, &mut edits);
+            push_xy_x_edit(win_body, base, "position", -560, &mut edits);
+            if let Some((o, c)) = find_named_block(win_body, "listboxType", "outliner_configuration_list") {
+                push_xy_x_edit(&win_body[o + 1..c], base + o + 1, "size", 200, &mut edits);
+            }
+            if let Some((o, c)) = find_named_block(win_body, "guiButtonType", "close_button") {
+                push_xy_x_edit(&win_body[o + 1..c], base + o + 1, "position", 55, &mut edits);
+            }
+        }
+    }
+
+    if wide {
+        if let Some((cfg_o, cfg_c)) = find_named_block(text, "windowType", "outliner_configuration_entry") {
+            let cfg_body = &text[cfg_o + 1..cfg_c];
+            if let Some((o, c)) = find_named_block(cfg_body, "instantTextBoxType", "outliner_list_text") {
+                let b = &cfg_body[o + 1..c];
+                if extract_int_in_block(b, "maxWidth") == Some(172) {
+                    push_int_prop_edit(b, cfg_o + 1 + o + 1, "maxWidth", 215, &mut edits);
+                }
+            }
+        }
+        // Only widen outliner entry textboxes when the outliner container itself is
+        // MT3's widened >= 300px frame (leaves vanilla 256px outliner untouched).
+        let is_wide_outliner = find_named_block(text, "windowType", "outliner")
+            .and_then(|(o, c)| find_xy_pair(&text[o + 1..c], "size"))
+            .is_some_and(|(_, _, x, _)| x >= 300);
+        if is_wide_outliner {
+            for (win_name, old_w, new_w) in [
+                ("outliner_province_entry", 154, 214),
+                ("outliner_siege_entry", 154, 214),
+                ("outliner_combat_entry", 154, 214),
+                ("outliner_buildarmy_entry", 154, 214),
+                ("outliner_buildnavy_entry", 154, 214),
+                ("outliner_buildcolony_entry", 154, 214),
+                ("outliner_unit_entry", 154, 214),
+                ("outliner_merchant_entry", 110, 171),
+                ("outliner_header_entry", 180, 256),
+            ] {
+                if let Some((wo, wc)) = find_named_block(text, "windowType", win_name) {
+                    let wb = &text[wo + 1..wc];
+                    if let Some((o, c)) = find_named_block(wb, "instantTextBoxType", "entry_text") {
+                        let tb = &wb[o + 1..c];
+                        if extract_int_in_block(tb, "maxWidth") == Some(old_w) {
+                            push_int_prop_edit(tb, wo + 1 + o + 1, "maxWidth", new_w, &mut edits);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !edits.is_empty() {
+        log!("responsive_ui: outliner.gui applied {} layout expansion edit(s) (cfg_h={target_h}px, wide={wide})", edits.len());
+    }
+    apply_byte_edits(text, edits)
+}
+
+/// Finds a `custom_window = { name = <target_name> ... }` block in Paradox
+/// script syntax (unquoted or quoted `name`) and returns `(open_brace, close_brace)`.
+fn find_custom_window_block(text: &str, target_name: &str) -> Option<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = "custom_window";
+    let mut off = 0;
+    while let Some(pos) = lower[off..].find(needle) {
+        let abs = off + pos;
+        off = abs + needle.len();
+        let prev_ok = abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        if !prev_ok || is_in_line_comment(text, abs) {
+            continue;
+        }
+        let mut j = off;
+        while j < text.len() && text.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= text.len() || text.as_bytes()[j] != b'=' {
+            continue;
+        }
+        j += 1;
+        while j < text.len() && text.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= text.len() || text.as_bytes()[j] != b'{' {
+            continue;
+        }
+        let Some(close) = find_matching_brace(text, j) else { continue };
+        let body = &text[j + 1..close];
+        let props = extract_direct_window_props(body);
+        if props.get("name").is_some_and(|n| n.eq_ignore_ascii_case(target_name)) {
+            return Some((j, close));
+        }
+    }
+    None
+}
+
+/// Keeps MT3's `province_tab1` (Overview) always visible on ultrawide displays
+/// (`logical_w >= 1920 && logical_h >= 1000`) so clicking Tab 2/3/4/5/6/11
+/// opens Column 2 beside Overview instead of hiding Overview.
+fn transform_provinceview_extension(text: &str, vp: Viewport) -> String {
+    if vp.logical_w < PROVINCE_MULTICOL_MIN_W || vp.logical_h < PROVINCE_MULTICOL_MIN_H {
+        return text.to_string();
+    }
+    let Some((win_o, win_c)) = find_custom_window_block(text, "province_tab1") else {
+        return text.to_string();
+    };
+    let body = &text[win_o + 1..win_c];
+    let lower = body.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut off = 0;
+    while let Some(pos) = lower[off..].find("potential") {
+        let abs = off + pos;
+        off = abs + "potential".len();
+        let prev_ok = abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        if !prev_ok || is_in_line_comment(body, abs) {
+            continue;
+        }
+        let mut j = off;
+        while j < body.len() && body.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= body.len() || body.as_bytes()[j] != b'=' {
+            continue;
+        }
+        j += 1;
+        while j < body.len() && body.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= body.len() || body.as_bytes()[j] != b'{' {
+            continue;
+        }
+        let Some(pot_c) = find_matching_brace(body, j) else { continue };
+        let pot_body = &body[j + 1..pot_c];
+        if !pot_body.contains("selected_tab2") {
+            return text.to_string();
+        }
+        log!("responsive_ui: ProvinceViewExtension.txt enabled always-visible province_tab1 overview for {}x{} ultrawide", vp.logical_w, vp.logical_h);
+        return apply_byte_edits(text, vec![(win_o + 1 + j + 1, win_o + 1 + pot_c, " always = yes ".to_string())]);
+    }
+    text.to_string()
+}
+
+/// Expands MT3's `provinceview.gui` into a side-by-side ultrawide multi-column
+/// dashboard on displays with `logical_w >= 1920 && logical_h >= 1000`:
+/// Column 1 holds Overview (`province_tab1`), Column 2 holds the active MT3
+/// detail tab (`tab2..tab11`) aligned flush with Column 1's bottom border, and
+/// Column 3 drawers (`buildings_window` + PopDisplay, `institutions_window`,
+/// etc.) dock dynamically beside Column 1 or Column 2 at runtime.
+fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
+    if vp.logical_w < PROVINCE_MULTICOL_MIN_W || vp.logical_h < PROVINCE_MULTICOL_MIN_H {
+        return text.to_string();
+    }
+    let Some((pw_o, pw_c)) = find_named_block(text, "windowType", "province_window") else {
+        return text.to_string();
+    };
+    let pw_body = &text[pw_o + 1..pw_c];
+    let pw_base = pw_o + 1;
+    // MT3 guard: require both `province_tab1` and `provinceview_tab2_population`.
+    if find_named_block(pw_body, "windowType", "province_tab1").is_none()
+        || find_named_block(pw_body, "windowType", "provinceview_tab2_population").is_none()
+    {
+        return text.to_string();
+    }
+
+    let mut edits = Vec::new();
+    let mut tabs_moved = 0usize;
+    for (tab_name, new_x, new_y) in [
+        ("provinceview_tab2_population", 514, 37),
+        ("provinceview_tab3_industry", 516, 37),
+        ("provinceview_tab4_state", 516, 37),
+        ("provinceview_tab5_military", 516, 44),
+        ("provinceview_tab6_infrastructure", 516, 37),
+        ("provinceview_tab11_trade", 516, 37),
+    ] {
+        if let Some((to, tc)) = find_named_block(pw_body, "windowType", tab_name) {
+            let tb = &pw_body[to + 1..tc];
+            let base = pw_base + to + 1;
+            let x_ok = push_xy_x_edit(tb, base, "position", new_x, &mut edits);
+            let y_ok = push_xy_y_edit(tb, base, "position", new_y, &mut edits);
+            if x_ok || y_ok {
+                tabs_moved += 1;
+            }
+        }
+    }
+
+    // Widen the 3 cramped 60px politics value boxes in `province_tab1_pol`
+    // while preserving their horizontal center (`52 + 60/2 == 44 + 76/2 == 82`).
+    let mut fields_widened = 0usize;
+    if let Some((pol_o, pol_c)) = find_named_block(pw_body, "windowType", "province_tab1_pol") {
+        let pol_body = &pw_body[pol_o + 1..pol_c];
+        let pol_base = pw_base + pol_o + 1;
+        for name in ["province_tab1_pol1_b", "province_tab1_pol3_b", "province_tab1_pol4_b"] {
+            if let Some((o, c)) = find_named_block(pol_body, "instantTextBoxType", name) {
+                let b = &pol_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 52) && extract_int_in_block(b, "maxWidth") == Some(60) {
+                    push_xy_x_edit(b, pol_base + o + 1, "position", 44, &mut edits);
+                    push_int_prop_edit(b, pol_base + o + 1, "maxWidth", 76, &mut edits);
+                    fields_widened += 1;
+                }
+            }
+        }
+    }
+
+    if tabs_moved > 0 {
+        PROVINCE_MULTICOL_ACTIVE.store(true, Ordering::Release);
+        log!(
+            "responsive_ui: provinceview.gui enabled ultrawide multi-column dashboard for {}x{}: {} detail tab(s) -> Column 2, {} field(s) widened",
+            vp.logical_w,
+            vp.logical_h,
+            tabs_moved,
+            fields_widened
+        );
     }
     apply_byte_edits(text, edits)
 }
@@ -1921,6 +2220,154 @@ fn clamp_shown_window_inner(m: &Memory, root: GuiWindow) {
     }
 }
 
+fn classify_province_tab_offset(lower_name: &str) -> Option<i32> {
+    match lower_name {
+        "provinceview_tab3_industry" => Some(PROVINCE_TAB_IND_OFFSET),
+        "provinceview_tab2_population"
+        | "provinceview_tab4_state"
+        | "provinceview_tab5_military"
+        | "provinceview_tab6_infrastructure"
+        | "provinceview_tab11_trade" => Some(PROVINCE_TAB_STD_OFFSET),
+        _ => None,
+    }
+}
+
+fn is_province_drawer_name(lower_name: &str) -> bool {
+    matches!(lower_name, "buildings_window" | "institutions_window" | "history_window" | "client_state_selection" | "transfer_occupation_window")
+}
+
+/// Dynamically docks Province View right-side drawers (`buildings_window` with
+/// PopDisplay controls, `institutions_window`, `history_window`, etc.) beside
+/// Column 1 when no MT3 detail tab is open, or beside Column 2 (`+540px` /
+/// `+710px`) whenever an MT3 detail tab is open, preventing any overlap.
+pub(crate) fn on_window_visibility_changed(m: &Memory, root: GuiWindow, shown: bool) {
+    if !province_docking_active() || !crate::in_game(m) {
+        return;
+    }
+    if PROVINCE_DOCKING_NOW.swap(true, Ordering::Acquire) {
+        return;
+    }
+    on_window_visibility_changed_inner(m, root, shown);
+    PROVINCE_DOCKING_NOW.store(false, Ordering::Release);
+}
+
+fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) {
+    if !root.is_class(m, classes::WINDOW).unwrap_or(false) {
+        return;
+    }
+    let Some(name) = read_window_name(m, root) else {
+        return;
+    };
+    let lower = name.to_ascii_lowercase();
+    let addr = root.addr();
+
+    let is_pw = lower == "province_window";
+    let tab_offset = classify_province_tab_offset(&lower);
+    let is_drawer = is_province_drawer_name(&lower);
+    if !is_pw && tab_offset.is_none() && !is_drawer {
+        return;
+    }
+
+    let (active_offset, targets) = {
+        let mut state = province_dock().lock().unwrap_or_else(|e| e.into_inner());
+        if is_pw {
+            state.province_window = Some((addr, shown));
+        } else if let Some(offset) = tab_offset {
+            state.tabs.insert(addr, (offset, shown));
+        } else if is_drawer && !state.drawers.contains_key(&addr) {
+            if let Ok([x, y]) = root.position().read_array(m) {
+                // Only record clean native base coordinates (unshifted drawers live in 440..=620).
+                if (440..=620).contains(&x) {
+                    state.drawers.insert(addr, DrawerState { base_x: x, base_y: y });
+                }
+            }
+        }
+
+        // Prune dead province_window and check if Province tab (vs State tab) is visible.
+        let pw_visible = match state.province_window {
+            Some((pw_addr, pw_last)) => match GuiWindow::from_addr(pw_addr) {
+                Some(pw) if !pw.dead(m).unwrap_or(true) => {
+                    if pw_addr == addr && !shown {
+                        false
+                    } else {
+                        pw.open(m).unwrap_or(pw_last)
+                    }
+                }
+                _ => {
+                    state.province_window = None;
+                    true
+                }
+            },
+            None => true,
+        };
+
+        let mut active = 0i32;
+        state.tabs.retain(|&tab_addr, &mut (offset, last_shown)| {
+            let Some(tw) = GuiWindow::from_addr(tab_addr) else {
+                return false;
+            };
+            if tw.dead(m).unwrap_or(true) {
+                return false;
+            }
+            let open = if tab_addr == addr { shown } else { tw.open(m).unwrap_or(last_shown) };
+            if pw_visible && open {
+                active = active.max(offset);
+            }
+            true
+        });
+
+        let mut drawers = Vec::with_capacity(state.drawers.len());
+        state.drawers.retain(|&d_addr, &mut d| {
+            let Some(dw) = GuiWindow::from_addr(d_addr) else {
+                return false;
+            };
+            if dw.dead(m).unwrap_or(true) {
+                return false;
+            }
+            drawers.push((dw, d));
+            true
+        });
+        (active, drawers)
+    };
+
+    for (dw, drawer) in targets {
+        if dw.vslot(m, GuiWindow::SET_POSITION).ok() != Some(m.at(functions::SET_POSITION)) {
+            continue;
+        }
+        let Ok([cur_x, cur_y]) = dw.position().read_array(m) else {
+            continue;
+        };
+        let target = WindowPos { x: drawer.base_x + active_offset, y: drawer.base_y };
+        if (cur_x != target.x || cur_y != target.y) && functions::SET_POSITION.call(m, [dw.addr(), pack_window_pos(target)]).is_ok() {
+            PROVINCE_DOCK_MOVES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Retires a destroyed window from Province View docking state.
+pub(crate) fn retire_window(root: GuiWindow) {
+    let Some(lock) = PROVINCE_DOCK.get() else {
+        return;
+    };
+    let addr = root.addr();
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.province_window.is_some_and(|(a, _)| a == addr) {
+        state.province_window = None;
+    }
+    state.tabs.remove(&addr);
+    state.drawers.remove(&addr);
+}
+
+/// Clears all tracked Province View docking pointers on session teardown.
+pub(crate) fn clear_window_docking() {
+    if let Some(lock) = PROVINCE_DOCK.get() {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.province_window = None;
+        state.tabs.clear();
+        state.drawers.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2165,7 +2612,12 @@ guiTypes = {
         let outliner = r#"
 guiTypes = {
 	windowType = {
+		name = "outliner"
+		size = { x = 306 y = 75 }
+	}
+	windowType = {
 		name = "outliner_configuration"
+		position = { x = -500 y = 50 }
 		# size = { x = 192 y = 345 }
 		size = { x = 205 y = 400 }
 		listboxType = {
@@ -2179,14 +2631,32 @@ guiTypes = {
 			position = { x = 28 y = 368 }
 		}
 	}
+	windowType = {
+		name = "outliner_configuration_entry"
+		instantTextBoxType = {
+			name = "outliner_list_text"
+			maxWidth = 172
+		}
+	}
+	windowType = {
+		name = "outliner_province_entry"
+		instantTextBoxType = {
+			name = "entry_text"
+			position = { x = 76 y = 0 }
+			maxWidth = 154
+		}
+	}
 }
 "#;
         let vp1200 = Viewport { logical_w: 2133, logical_h: 1200, scale: 1.2, source: "test" };
         let out = transform_outliner_gui(outliner, vp1200, 24);
         assert!(out.contains("# size = { x = 192 y = 345 }"), "comment must remain intact: {out}");
-        assert!(out.contains("size = { x = 205 y = 680 }"), "{out}");
-        assert!(out.contains("size = { x = 145 y = 636 }"), "{out}");
-        assert!(out.contains("position = { x = 28 y = 648 }"), "{out}");
+        assert!(out.contains("position = { x = -560 y = 50 }"), "{out}");
+        assert!(out.contains("size = { x = 260 y = 680 }"), "{out}");
+        assert!(out.contains("size = { x = 200 y = 636 }"), "{out}");
+        assert!(out.contains("position = { x = 55 y = 648 }"), "{out}");
+        assert!(out.contains("maxWidth = 215"), "{out}");
+        assert!(out.contains("maxWidth = 214"), "{out}");
 
         let atlas = "guiTypes = { windowType = { name = \"mtui_atlas_window\" position = { x = -528 y = -364 } } }";
         // At 1200 logical height, Atlas fits comfortably below topbar (no change).
@@ -2194,6 +2664,69 @@ guiTypes = {
         // At 860 logical height, Atlas top would be 66 < 112 -> clamped to -318.
         let vp860 = Viewport { logical_w: 1528, logical_h: 860, scale: 1.67, source: "test" };
         assert!(transform_topbar_atlas(atlas, vp860).contains("y = -318"));
+    }
+
+    #[test]
+    fn province_view_ultrawide_multi_column_and_economy_widening() {
+        let vp_uw = Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" };
+        let vp_small = Viewport { logical_w: 1600, logical_h: 900, scale: 1.2, source: "test" };
+
+        let ext = r#"
+custom_window = {
+	name = province_tab1
+	potential = {
+		FROM = { NOT = { OR = { has_country_flag = selected_tab2 has_country_flag = selected_tab3 } } }
+	}
+}
+custom_window = {
+	name = provinceview_tab2_population
+	potential = { FROM = { has_country_flag = selected_tab2 } }
+}
+"#;
+        assert_eq!(transform_provinceview_extension(ext, vp_small), ext);
+        let ext_out = transform_provinceview_extension(ext, vp_uw);
+        assert!(ext_out.contains("potential = { always = yes }"), "{ext_out}");
+        assert!(ext_out.contains("has_country_flag = selected_tab2"), "tab2 trigger must remain intact: {ext_out}");
+
+        let pv = r#"
+guiTypes = {
+	windowType = {
+		name = "provinceview"
+		windowType = {
+			name = "province_window"
+			windowType = {
+				name = "province_tab1"
+				windowType = {
+					name = "province_tab1_pol"
+					instantTextBoxType = { name = "province_tab1_pol1_b" position = { x = 52 y = 40 } maxWidth = 60 }
+				}
+			}
+			windowType = { name = "provinceview_tab2_population" position = { x = -2 y = 44 } }
+			windowType = { name = "provinceview_tab3_industry" position = { x = 0 y = 44 } }
+			windowType = { name = "provinceview_tab5_military" position = { x = 0 y = 44 } }
+			windowType = { name = "provinceview_tab11_trade" position = { x = 0 y = 44 } }
+		}
+	}
+}
+"#;
+        assert_eq!(transform_provinceview_gui(pv, vp_small), pv);
+        let pv_out = transform_provinceview_gui(pv, vp_uw);
+        assert!(pv_out.contains("name = \"provinceview_tab2_population\" position = { x = 514 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab3_industry\" position = { x = 516 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab5_military\" position = { x = 516 y = 44 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab11_trade\" position = { x = 516 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_pol1_b\" position = { x = 44 y = 40 } maxWidth = 76"), "{pv_out}");
+
+        let eco = r#"
+guiTypes = {
+	windowType = {
+		name = "countryeconomyview_listitem"
+		instantTextBoxType = { name = "value" position = { x = 170 y = -1 } maxWidth = 54 }
+	}
+}
+"#;
+        let eco_out = transform_country_economy_view(eco);
+        assert!(eco_out.contains("position = { x = 144 y = -1 } maxWidth = 80"), "{eco_out}");
     }
 
     #[test]

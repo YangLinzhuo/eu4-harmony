@@ -609,22 +609,29 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsImage, String> {
     Ok(DdsImage { width, height, format, total_data_bytes: offset - DDS_HEADER_LEN, mips })
 }
 
-/// Validates that an HD texture's dimensions are an exact integer multiple
-/// (`2×`..=`4×`) of the original 1× texture dimensions.
-fn validate_scale_factor(orig_w: u32, orig_h: u32, hd_w: u32, hd_h: u32) -> Option<u32> {
-    if orig_w == 0 || orig_h == 0 || hd_w < orig_w || hd_h < orig_h {
-        return None;
+/// Validates that an HD texture's dimensions are either an exact integer
+/// multiple (`2×`..=`4×`) or an aspect-ratio-preserving fractional HD upscale
+/// (`1.15×`..=`4.0×` on both axes, agreeing within `±5%` aspect ratio, covering
+/// native `1.20×`/`1.21×` 2K UI packs such as P2KE without double resampling).
+fn is_valid_hd_dimensions(orig_w: u32, orig_h: u32, hd_w: u32, hd_h: u32) -> bool {
+    if orig_w == 0 || orig_h == 0 || hd_w <= orig_w || hd_h <= orig_h {
+        return false;
     }
-    if !hd_w.is_multiple_of(orig_w) || !hd_h.is_multiple_of(orig_h) {
-        return None;
+    if hd_w.is_multiple_of(orig_w) && hd_h.is_multiple_of(orig_h) {
+        let sx = hd_w / orig_w;
+        let sy = hd_h / orig_h;
+        if sx == sy && (2..=4).contains(&sx) {
+            return true;
+        }
     }
-    let sx = hd_w / orig_w;
-    let sy = hd_h / orig_h;
-    if sx == sy && (2..=4).contains(&sx) {
-        Some(sx)
-    } else {
-        None
+    let rx = f64::from(hd_w) / f64::from(orig_w);
+    let ry = f64::from(hd_h) / f64::from(orig_h);
+    if !(1.15..=4.0).contains(&rx) || !(1.15..=4.0).contains(&ry) {
+        return false;
     }
+    let lhs = u64::from(hd_w) * u64::from(orig_h);
+    let rhs = u64::from(hd_h) * u64::from(orig_w);
+    lhs.abs_diff(rhs) * 100 <= 5 * lhs.max(rhs)
 }
 
 /// Verifies that `raw_device` is a multithreaded `IDirect3DDevice9Ex` and
@@ -873,6 +880,10 @@ pub fn sync_pending() {
                 continue;
             }
             let stem = stem_without_extension(&normalized);
+            if ADAPTIVE_BG_COUNT.load(Ordering::Acquire) > 0 && ADAPTIVE_BGS.read().unwrap_or_else(|e| e.into_inner()).contains_key(stem) {
+                evaluated.insert(wrapper, d3d_tex);
+                continue;
+            }
             let Some(hd_path) = index.by_stem.get(stem).cloned() else {
                 evaluated.insert(wrapper, d3d_tex);
                 continue;
@@ -925,10 +936,10 @@ pub fn sync_pending() {
                 continue;
             }
         };
-        if validate_scale_factor(cand.orig_w, cand.orig_h, dds.width, dds.height).is_none() {
+        if !is_valid_hd_dimensions(cand.orig_w, cand.orig_h, dds.width, dds.height) {
             TOTAL_FAILED.fetch_add(1, Ordering::Relaxed);
             log!(
-                "hd_textures: dimension mismatch for {} (orig {}x{}, hd {}x{} is not exact 2x..4x); skipping",
+                "hd_textures: dimension mismatch for {} (orig {}x{}, hd {}x{} is not aspect-preserving 1.15x..4x); skipping",
                 cand.name,
                 cand.orig_w,
                 cand.orig_h,
@@ -1337,12 +1348,17 @@ mod tests {
     }
 
     #[test]
-    fn scale_factor_validation_requires_exact_2x_to_4x() {
-        assert_eq!(validate_scale_factor(100, 50, 200, 100), Some(2));
-        assert_eq!(validate_scale_factor(100, 50, 400, 200), Some(4));
-        assert_eq!(validate_scale_factor(100, 50, 100, 50), None);
-        assert_eq!(validate_scale_factor(100, 50, 200, 102), None);
-        assert_eq!(validate_scale_factor(100, 50, 500, 250), None);
+    fn hd_dimension_validation_accepts_integer_and_aspect_preserving_p2ke_scales() {
+        assert!(is_valid_hd_dimensions(100, 50, 200, 100));
+        assert!(is_valid_hd_dimensions(100, 50, 400, 200));
+        // Native 1.21x P2KE textures (e.g. 508x727 -> 614x879, 21x21 -> 25x25).
+        assert!(is_valid_hd_dimensions(508, 727, 614, 879));
+        assert!(is_valid_hd_dimensions(21, 21, 25, 25));
+        // Reject 1x, >4x, and aspect-mismatched panel backgrounds.
+        assert!(!is_valid_hd_dimensions(100, 50, 100, 50));
+        assert!(!is_valid_hd_dimensions(100, 50, 500, 250));
+        assert!(!is_valid_hd_dimensions(576, 1319, 692, 1114));
+        assert!(!is_valid_hd_dimensions(1476, 108, 2690, 210));
     }
 
     #[test]

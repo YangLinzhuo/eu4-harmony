@@ -264,6 +264,7 @@ pub fn detach_host(root: GuiWindow) {
 }
 pub fn clear() {
     live().clear();
+    crate::responsive_ui::clear_window_docking();
 }
 
 /// Complete attached node groups, from the existing host binding.
@@ -346,6 +347,9 @@ fn gui_show_after(call: &mut Call) {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             let m = call.memory();
             checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::province_docking_active() {
+                crate::responsive_ui::on_window_visibility_changed(&m, root, true);
+            }
             if crate::responsive_ui::popup_clamping_enabled() && native::is_top_level_window(&m, root).unwrap_or(false) {
                 crate::responsive_ui::clamp_shown_window(&m, root);
             }
@@ -357,6 +361,9 @@ fn root_show_after(call: &mut Call) {
         if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
             let m = call.memory();
             checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::province_docking_active() {
+                crate::responsive_ui::on_window_visibility_changed(&m, root, true);
+            }
             if crate::responsive_ui::popup_clamping_enabled() && native::is_top_level_window(&m, root).unwrap_or(false) {
                 crate::responsive_ui::clamp_shown_window(&m, root);
             }
@@ -366,20 +373,29 @@ fn root_show_after(call: &mut Call) {
 fn gui_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
-            checked(live().visibility_after(&call.memory(), root));
+            let m = call.memory();
+            checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::province_docking_active() {
+                crate::responsive_ui::on_window_visibility_changed(&m, root, false);
+            }
         }
     }
 }
 fn root_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
-            checked(live().visibility_after(&call.memory(), root));
+            let m = call.memory();
+            checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::province_docking_active() {
+                crate::responsive_ui::on_window_visibility_changed(&m, root, false);
+            }
         }
     }
 }
 fn destroyed(call: &mut Call) {
     if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
         retire(root);
+        crate::responsive_ui::retire_window(root);
     }
 }
 fn map_markers_before(_: &mut Call) {
