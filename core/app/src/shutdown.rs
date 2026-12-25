@@ -158,6 +158,7 @@ impl ShutdownTargets for LiveTargets {
     }
     fn clear_d3d9_device(&mut self) {
         eu4_harmony_core_render::hd_textures::log_shutdown_stats();
+        eu4_harmony_core_interface::responsive_ui::log_shutdown_stats();
         eu4_harmony_core_render::d3d9::clear_device();
     }
     fn release_unicode_d3d9(&mut self) -> usize {

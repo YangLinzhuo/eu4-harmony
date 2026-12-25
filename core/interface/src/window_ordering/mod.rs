@@ -341,6 +341,28 @@ fn root_visibility_before(call: &mut Call) {
         }
     }
 }
+fn gui_show_after(call: &mut Call) {
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
+            let m = call.memory();
+            checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::popup_clamping_enabled() && native::is_top_level_window(&m, root).unwrap_or(false) {
+                crate::responsive_ui::clamp_shown_window(&m, root);
+            }
+        }
+    }
+}
+fn root_show_after(call: &mut Call) {
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
+            let m = call.memory();
+            checked(live().visibility_after(&m, root));
+            if crate::responsive_ui::popup_clamping_enabled() && native::is_top_level_window(&m, root).unwrap_or(false) {
+                crate::responsive_ui::clamp_shown_window(&m, root);
+            }
+        }
+    }
+}
 fn gui_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
@@ -424,7 +446,7 @@ pub fn points() -> Vec<Point> {
             "window GUI shown",
             1,
             Some(gui_visibility_before),
-            Some(gui_visibility_after),
+            Some(gui_show_after),
         ),
         Point::observe(
             eu4_harmony_core_native::objects::gui::functions::WINDOW_HIDE,
@@ -440,7 +462,7 @@ pub fn points() -> Vec<Point> {
             "window root shown",
             1,
             Some(root_visibility_before),
-            Some(root_visibility_after),
+            Some(root_show_after),
         ),
         Point::observe(
             0x1547a50usize,

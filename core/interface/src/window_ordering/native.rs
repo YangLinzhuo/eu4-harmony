@@ -115,6 +115,21 @@ impl AncestorGuard {
     }
 }
 
+/// Whether `root` is an ordinary live window whose scene container sits
+/// directly under the first GUI scene root (top-level window, not a nested
+/// subwindow or list row).
+pub(super) fn is_top_level_window(m: &Memory, root: GuiWindow) -> Result<bool> {
+    if root.dead(m)? || !root.open(m)? {
+        return Ok(false);
+    }
+    let Some((_, scene)) = scene(m)? else {
+        return Ok(false);
+    };
+    let node = window_node(m, root)?;
+    let parent = m.ptr(node + PARENT)?;
+    Ok(parent == scene.addr() + ROOT)
+}
+
 pub(super) fn visible(m: &Memory, root: GuiWindow, first_root: usize) -> Result<bool> {
     if root.dead(m)? || !root.open(m)? {
         return Ok(false);

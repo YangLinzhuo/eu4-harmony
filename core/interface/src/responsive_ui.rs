@@ -1,12 +1,12 @@
 //! Responsive UI layout adaptation for high-DPI displays and MEIOU & Taxes 3.0.
 //!
-//! Operates strictly in memory via Harmony's PhysFS `.gui` splice pipeline and
-//! `eu4_harmony_core_render::hd_textures`'s GPU vertical background slicing —
-//! zero mod files are modified on disk.
+//! Operates strictly in memory via Harmony's PhysFS `.gui` splice pipeline,
+//! native `GuiWindow` show-time clamping, and `eu4_harmony_core_render::hd_textures`'s
+//! GPU vertical background slicing — zero mod files are modified on disk.
 //!
-//! Implements Layer B (B-M1):
+//! Implements Layer B + Layer A:
 //! 1. **Continuous `if_resolution` dead-zone interpolation**: MT3 panels define
-//!    `_large` (`868..1439`, ~632–950 px) and `_huge` (`>= 1440`, ~1225–1319 px)
+//!    `_large` (`868..1439`, ~632–950 px) and `_huge` (`>= 1440`, ~1225–1334 px)
 //!    tiers, leaving 2K@1.2 (`logical_h = 1200`) and 4K@1.8 (`logical_h = 1200`)
 //!    trapped in small `_large` layouts. We smoothly interpolate every paired
 //!    `(max_height = 1439, min_height = 1440)` `size`/`position` block to fit
@@ -15,17 +15,28 @@
 //! 2. **Trade view number truncation fix**: widens cramped `total_power` (40px),
 //!    `current_power` (40px), `current_value` (55px), and stat/ship-power boxes
 //!    in `countrytradeview.gui` and `tradeinterface.gui`, aligning sort headers.
-//! 3. **Outliner, Government, Province View & MT3 Atlas safety**: expands
-//!    `outliner_configuration` height on tall screens, guards `countrygovernmentview`
-//!    scaling bounds, and prevents `mtui_atlas_window` from sliding under the
+//! 3. **Outliner & MT3 Atlas safety**: expands `outliner_configuration` height
+//!    on tall screens and prevents `mtui_atlas_window` from sliding under the
 //!    topbar at high `gui_scale`.
+//! 4. **Engine-level viewport anti-overflow clamping (Layer A)**: catalogs
+//!    top-level non-fullscreen, non-animated windows/dialogs as `.gui` files
+//!    load and clamps any off-screen or topbar-occluded popup into the live
+//!    logical viewport when shown.
+//! 5. **Smart `gui_scale` advisor (Layer A)**: evaluates physical resolution,
+//!    live logical viewport, and layout tier, logging recommended `gui_scale`
+//!    targets when a display is cramped (`< 868`) or microscopic (`> 1600`).
+use eu4_harmony_core_native::layout::NativeObject;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::{classes, functions};
+use eu4_harmony_core_native::objects::{GuiElement, GuiManager, GuiWindow, NativeString};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::splice::{Addition, Plan};
 use eu4_harmony_core_render::hd_textures::{self, AdaptiveBgSpec};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Config {
@@ -34,12 +45,13 @@ struct Config {
     fix_trade_numbers: bool,
     clamp_popups: bool,
     bottom_margin: i32,
+    topbar_margin: i32,
     override_logical_h: Option<i32>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enabled: true, expand_panels: true, fix_trade_numbers: true, clamp_popups: true, bottom_margin: 24, override_logical_h: None }
+        Self { enabled: true, expand_panels: true, fix_trade_numbers: true, clamp_popups: true, bottom_margin: 24, topbar_margin: 96, override_logical_h: None }
     }
 }
 
@@ -49,6 +61,58 @@ struct Viewport {
     logical_h: i32,
     scale: f32,
     source: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScaleTier {
+    Cramped,
+    Compact,
+    Responsive,
+    NativeHuge,
+    Tiny,
+}
+
+impl ScaleTier {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cramped => "cramped (<868)",
+            Self::Compact => "compact (868..1079)",
+            Self::Responsive => "responsive (1080..1439)",
+            Self::NativeHuge => "native-huge (1440..1600)",
+            Self::Tiny => "tiny (>1600)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScaleAssessment {
+    phys_w: i32,
+    phys_h: i32,
+    scale: f32,
+    tier: ScaleTier,
+    recommended_scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowMeta {
+    width: i32,
+    height: i32,
+    moveable: bool,
+    centered: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewportBounds {
+    width: i32,
+    height: i32,
+    topbar_margin: i32,
+    bottom_margin: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowPos {
+    x: i32,
+    y: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -244,11 +308,82 @@ const DEAD_ZONE_PANELS: &[DeadZonePanelSpec] = &[
             bottom_keep: 180,
         }],
     },
+    DeadZonePanelSpec {
+        gui_path: "interface/countrymissionsview.gui",
+        main_window: "countrymissionsview",
+        skip_subwindows: &[],
+        keep_huge_pos_widgets: &["countrymissionsview_country_list"],
+        keep_huge_size_widgets: &[],
+        bg_screen_top: 130,
+        primary_large_h: 932,
+        primary_huge_h: 1334,
+        scaling_inc: Some(ScalingIncRule {
+            large_name: "countrymissionsview_scaling_large_min_inc",
+            huge_name: "countrymissionsview_scaling_huge_min_inc",
+            huge_inc_y: Some(335),
+            keep_inc_constant: true,
+        }),
+        bg_rules: &[PanelBgRule {
+            large_sprite: "GFX_country_mission_view_bg_large",
+            huge_sprite: "GFX_country_mission_view_bg_huge",
+            huge_tex_stem: "gfx/interface/country_mission_view_bg_huge",
+            orig_w: 1111,
+            huge_h: 1334,
+            bottom_keep: 76,
+        }],
+    },
+];
+
+/// Bounded capacity for the `.gui` window catalog and logged-clamp set so
+/// framework memory remains strictly bounded across mods and reloads.
+const MAX_CATALOG_WINDOWS: usize = 2048;
+const MAX_LOGGED_CLAMPS: usize = 64;
+
+/// Fixed HUD / edge-anchored / frontend root windows that must never be moved
+/// by generic popup viewport clamping.
+const HUD_BLOCKLIST: &[&str] = &[
+    "alerts_parent",
+    "chat_window",
+    "combat",
+    "country_selection_panel",
+    "countryview",
+    "frontend",
+    "hotkey_assign_parent",
+    "ledger",
+    "macro_build_interface",
+    "mainmenu",
+    "mapmodes",
+    "menubar",
+    "message_icons",
+    "minimap_panel",
+    "multi_unitpanel",
+    "outliner",
+    "pause_window",
+    "provinceview",
+    "siege",
+    "single_unitpanel",
+    "speed_controls",
+    "status_message_window",
+    "timeline_controls",
+    "topbar",
 ];
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static FALLBACK_VIEWPORT: OnceLock<Viewport> = OnceLock::new();
 static VIEWPORT_LOGGED: AtomicBool = AtomicBool::new(false);
+static CLAMP_ENABLED: AtomicBool = AtomicBool::new(false);
+static CLAMPING_NOW: AtomicBool = AtomicBool::new(false);
+static WINDOWS_CLAMPED: AtomicUsize = AtomicUsize::new(0);
+static WINDOW_CATALOG: OnceLock<RwLock<HashMap<String, WindowMeta>>> = OnceLock::new();
+static LOGGED_CLAMPS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+fn window_catalog() -> &'static RwLock<HashMap<String, WindowMeta>> {
+    WINDOW_CATALOG.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn logged_clamps() -> &'static RwLock<HashSet<String>> {
+    LOGGED_CLAMPS.get_or_init(|| RwLock::new(HashSet::new()))
+}
 
 fn parse_bool(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -290,6 +425,11 @@ fn apply_ini_text(cfg: &mut Config, text: &str) {
                     cfg.bottom_margin = m.clamp(0, 200);
                 }
             }
+            "topbar_margin" => {
+                if let Ok(m) = val.parse::<i32>() {
+                    cfg.topbar_margin = m.clamp(0, 200);
+                }
+            }
             "logical_height" => {
                 if let Ok(h) = val.parse::<i32>() {
                     if (600..=3000).contains(&h) {
@@ -319,6 +459,16 @@ fn load_config(game_dir: &Path, user_dir: &Path) -> Config {
     if let Ok(val) = std::env::var("EU4_HARMONY_UI_MARGIN") {
         if let Ok(m) = val.trim().parse::<i32>() {
             cfg.bottom_margin = m.clamp(0, 200);
+        }
+    }
+    if let Ok(val) = std::env::var("EU4_HARMONY_UI_TOPBAR_MARGIN") {
+        if let Ok(m) = val.trim().parse::<i32>() {
+            cfg.topbar_margin = m.clamp(0, 200);
+        }
+    }
+    if let Ok(val) = std::env::var("EU4_HARMONY_UI_CLAMP") {
+        if let Some(b) = parse_bool(&val) {
+            cfg.clamp_popups = b;
         }
     }
     if let Ok(val) = std::env::var("EU4_HARMONY_UI_LOGICAL_HEIGHT") {
@@ -436,6 +586,40 @@ fn extract_int_in_block(body: &str, key: &str) -> Option<i32> {
     None
 }
 
+/// Recommends a `gui_scale` (rounded to 0.05 steps) that keeps the logical
+/// viewport height in the `[1080, 1440]` sweet spot with comfortable HiDPI
+/// icon/font legibility.
+fn recommend_gui_scale(phys_h: i32) -> f32 {
+    if phys_h <= 1200 {
+        return 1.0;
+    }
+    if phys_h <= 1440 {
+        return 1.2;
+    }
+    if phys_h <= 1600 {
+        return 1.3;
+    }
+    let target_logical_h = if phys_h >= 2000 { 1440.0 } else { 1200.0 };
+    let raw = phys_h as f32 / target_logical_h;
+    ((raw * 20.0).round() / 20.0).clamp(1.0, 2.5)
+}
+
+/// Evaluates a viewport's physical size, effective layout tier, and
+/// recommended `gui_scale`.
+fn assess_gui_scale(vp: Viewport) -> ScaleAssessment {
+    let scale = vp.scale.clamp(0.5, 4.0);
+    let phys_w = (vp.logical_w as f32 * scale).round() as i32;
+    let phys_h = (vp.logical_h as f32 * scale).round() as i32;
+    let tier = match vp.logical_h {
+        ..=867 => ScaleTier::Cramped,
+        868..=1079 => ScaleTier::Compact,
+        1080..=1439 => ScaleTier::Responsive,
+        1440..=1600 => ScaleTier::NativeHuge,
+        _ => ScaleTier::Tiny,
+    };
+    ScaleAssessment { phys_w, phys_h, scale, tier, recommended_scale: recommend_gui_scale(phys_h) }
+}
+
 fn resolve_viewport(cfg: Config) -> Viewport {
     let mut vp = hd_textures::live_viewport()
         .map(|(logical_w, logical_h, scale)| Viewport { logical_w, logical_h, scale, source: "live-scene" })
@@ -445,14 +629,29 @@ fn resolve_viewport(cfg: Config) -> Viewport {
         vp.source = "override";
     }
     if !VIEWPORT_LOGGED.swap(true, Ordering::Relaxed) {
+        let assessment = assess_gui_scale(vp);
         log!(
-            "responsive_ui: active logical viewport {}x{} (scale={:.2}, source={}, margin={})",
+            "responsive_ui: active logical viewport {}x{} (phys ~{}x{}, scale={:.2}, tier={}, source={}, margin={}, topbar={})",
             vp.logical_w,
             vp.logical_h,
+            assessment.phys_w,
+            assessment.phys_h,
             vp.scale,
+            assessment.tier.label(),
             vp.source,
-            cfg.bottom_margin
+            cfg.bottom_margin,
+            cfg.topbar_margin
         );
+        if matches!(assessment.tier, ScaleTier::Cramped | ScaleTier::Tiny) && (assessment.scale - assessment.recommended_scale).abs() >= 0.05 {
+            log!(
+                "responsive_ui: gui_scale={:.2} yields {} logical height on ~{}x{}; recommended gui_scale={:.2} for optimal layout & clarity",
+                assessment.scale,
+                assessment.tier.label(),
+                assessment.phys_w,
+                assessment.phys_h,
+                assessment.recommended_scale
+            );
+        }
     }
     vp
 }
@@ -461,6 +660,7 @@ fn resolve_viewport(cfg: Config) -> Viewport {
 /// during startup (before `.gui` splicing runs).
 pub fn init(game_dir: &Path, user_dir: &Path) {
     let cfg = load_config(game_dir, user_dir);
+    CLAMP_ENABLED.store(cfg.enabled && cfg.clamp_popups, Ordering::Release);
     let _ = CONFIG.set(cfg);
     let settings_txt = fs::read_to_string(user_dir.join("settings.txt")).ok();
     let pdx_settings_txt = fs::read_to_string(user_dir.join("pdx_settings.txt")).ok();
@@ -471,17 +671,38 @@ pub fn init(game_dir: &Path, user_dir: &Path) {
     }
 }
 
+/// Fast lock-free check used by `window_ordering`'s show hooks before testing
+/// whether a shown window is top-level.
+pub(crate) fn popup_clamping_enabled() -> bool {
+    CLAMP_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Logs responsive UI runtime clamping summary during shutdown.
+pub fn log_shutdown_stats() {
+    let cataloged = WINDOW_CATALOG.get().map_or(0, |c| c.read().unwrap_or_else(|e| e.into_inner()).len());
+    let clamped = WINDOWS_CLAMPED.load(Ordering::Relaxed);
+    if cataloged > 0 || clamped > 0 {
+        log!("responsive_ui: session summary: {cataloged} popup/dialog window(s) cataloged, {clamped} overflow clamp(s) applied");
+    }
+}
+
 /// Startup report summary line.
 pub fn status_line() -> Option<String> {
     let cfg = *CONFIG.get()?;
     if !cfg.enabled {
         return Some("Responsive UI: disabled".to_string());
     }
-    let fb = FALLBACK_VIEWPORT.get();
-    let vp_hint = fb.map_or_else(String::new, |v| format!(", settings viewport ~{}x{} @ {:.2}x", v.logical_w, v.logical_h, v.scale));
+    let vp_hint = FALLBACK_VIEWPORT.get().map_or_else(String::new, |&v| {
+        let a = assess_gui_scale(v);
+        if matches!(a.tier, ScaleTier::Cramped | ScaleTier::Tiny) && (a.scale - a.recommended_scale).abs() >= 0.05 {
+            format!(", viewport ~{}x{} @ {:.2}x [{} -> rec {:.2}x]", v.logical_w, v.logical_h, v.scale, a.tier.label(), a.recommended_scale)
+        } else {
+            format!(", viewport ~{}x{} @ {:.2}x [{}]", v.logical_w, v.logical_h, v.scale, a.tier.label())
+        }
+    });
     Some(format!(
-        "Responsive UI: enabled (panels={}, trade_fix={}, clamp={}, margin={}{})",
-        cfg.expand_panels, cfg.fix_trade_numbers, cfg.clamp_popups, cfg.bottom_margin, vp_hint
+        "Responsive UI: enabled (panels={}, trade_fix={}, clamp={}, margin={}, topbar={}{})",
+        cfg.expand_panels, cfg.fix_trade_numbers, cfg.clamp_popups, cfg.bottom_margin, cfg.topbar_margin, vp_hint
     ))
 }
 
@@ -549,6 +770,18 @@ pub fn plan(plan: &mut Plan) {
                 edit: Arc::new(move |_path, text| {
                     let vp = resolve_viewport(cfg);
                     Ok(transform_topbar_atlas(text, vp))
+                }),
+            },
+        );
+        plan.add_to_every(
+            "interface/",
+            ".gui",
+            wants_window_catalog,
+            Addition::DynamicEdit {
+                what: "catalog top-level popup window geometry for viewport clamping",
+                edit: Arc::new(move |_path, text| {
+                    record_gui_windows(text);
+                    Ok(text.to_string())
                 }),
             },
         );
@@ -854,6 +1087,19 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
         .filter_map(|&sub| find_named_block(win_body, "windowType", sub).map(|(o, c)| (win_open + 1 + o, win_open + 1 + c)))
         .collect();
 
+    let spans = find_if_resolution_blocks_in_scope(text, win_open, win_close);
+    let has_dead_zone_pair = spans.windows(2).any(|pair| {
+        let a = &pair[0];
+        let b = &pair[1];
+        a.max_h == Some(1439)
+            && b.min_h == Some(1440)
+            && only_whitespace_and_comments(&text[a.close + 1..b.start])
+            && !skip_ranges.iter().any(|&(s, e)| a.start >= s && b.close <= e)
+    });
+    if !has_dead_zone_pair {
+        return text.to_string();
+    }
+
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut bg_swapped = 0usize;
     let mut coords_scaled = 0usize;
@@ -890,7 +1136,6 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
         }
     };
 
-    let spans = find_if_resolution_blocks_in_scope(text, win_open, win_close);
     let mut idx = 0;
     while idx + 1 < spans.len() {
         let a = &spans[idx];
@@ -1307,6 +1552,363 @@ fn transform_topbar_atlas(text: &str, vp: Viewport) -> String {
     apply_byte_edits(text, edits)
 }
 
+/// Fast byte prefilter for `Plan::add_to_every` before decoding `.gui` files.
+fn wants_window_catalog(data: &[u8]) -> bool {
+    data.windows(b"windowType".len()).any(|w| w.eq_ignore_ascii_case(b"windowType"))
+        || data.windows(b"eu3dialogtype".len()).any(|w| w.eq_ignore_ascii_case(b"eu3dialogtype"))
+}
+
+/// Extracts top-level (depth-0 inside a window block) `key = value` scalar or
+/// `{ ... }` properties without descending into child widgets.
+fn extract_direct_window_props(body: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let bytes = body.as_bytes();
+    let n = bytes.len();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut i = 0usize;
+    while i < n {
+        let b = bytes[i];
+        if b == b'#' && !in_str {
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            if b == b'{' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if depth == 0 && (b.is_ascii_alphabetic() || b == b'_') {
+                let start = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let key = body[start..i].to_ascii_lowercase();
+                let mut j = i;
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'=' {
+                    j += 1;
+                    while j < n && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && bytes[j] == b'{' {
+                        if let Some(close) = find_matching_brace(body, j) {
+                            if matches!(key.as_str(), "size" | "position" | "hide_position" | "show_position") {
+                                out.insert(key, body[j + 1..close].to_string());
+                            }
+                            i = close + 1;
+                            continue;
+                        }
+                    } else if j < n && bytes[j] == b'"' {
+                        let s = j + 1;
+                        if let Some(end_rel) = body[s..].find('"') {
+                            let end = s + end_rel;
+                            out.insert(key, body[s..end].to_string());
+                            i = end + 1;
+                            continue;
+                        }
+                    } else {
+                        let s = j;
+                        while j < n && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'#' | b'{' | b'}') {
+                            j += 1;
+                        }
+                        if j > s {
+                            out.insert(key, body[s..j].to_string());
+                            i = j;
+                            continue;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse_dim_pair(block: &str) -> Option<(i32, i32)> {
+    let x = extract_int_in_block(block, "x").or_else(|| extract_int_in_block(block, "width"))?;
+    let y = extract_int_in_block(block, "y").or_else(|| extract_int_in_block(block, "height"))?;
+    Some((x, y))
+}
+
+fn is_hud_blocklisted(lower_name: &str) -> bool {
+    HUD_BLOCKLIST.binary_search(&lower_name).is_ok()
+}
+
+/// Finds the opening `{` of the top-level `guiTypes = { ... }` block, ignoring
+/// `#` line comments and string literals.
+fn find_guitypes_open(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut in_str = false;
+    let mut i = 0;
+    while i < n {
+        if bytes[i] == b'#' && !in_str {
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str && i + 8 <= n && bytes[i..i + 8].eq_ignore_ascii_case(b"guitypes") {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let next_ok = i + 8 >= n || !(bytes[i + 8].is_ascii_alphanumeric() || bytes[i + 8] == b'_');
+            if prev_ok && next_ok {
+                let mut j = i + 8;
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'=' {
+                    j += 1;
+                    while j < n && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && bytes[j] == b'{' {
+                        return Some(j);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Scans top-level `windowType` and `eu3dialogtype` definitions inside
+/// `guiTypes = { ... }` and returns eligible popup/dialog viewport clamping
+/// entries `(lowercase_name, WindowMeta)`.
+fn catalog_gui_windows(text: &str) -> Vec<(String, WindowMeta)> {
+    let mut found = Vec::new();
+    let Some(g_open) = find_guitypes_open(text) else {
+        return found;
+    };
+    let Some(g_close) = find_matching_brace(text, g_open) else {
+        return found;
+    };
+
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut i = g_open + 1;
+    while i < g_close {
+        let b = bytes[i];
+        if b == b'#' && !in_str {
+            while i < g_close && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            if b == b'{' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if depth == 0 && (b.is_ascii_alphabetic() || b == b'_') {
+                let start = i;
+                while i < g_close && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let kind = &text[start..i];
+                if kind.eq_ignore_ascii_case("windowType") || kind.eq_ignore_ascii_case("eu3dialogtype") {
+                    let mut j = i;
+                    while j < g_close && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < g_close && bytes[j] == b'=' {
+                        j += 1;
+                        while j < g_close && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < g_close && bytes[j] == b'{' {
+                            if let Some(wc) = find_matching_brace(text, j) {
+                                let props = extract_direct_window_props(&text[j + 1..wc]);
+                                if let Some(name) = props.get("name").filter(|n| !n.is_empty()) {
+                                    let lower_name = name.to_ascii_lowercase();
+                                    let fullscreen = props.get("fullscreen").is_some_and(|v| v.eq_ignore_ascii_case("yes") || v == "1");
+                                    let animated = props.contains_key("hide_position") || props.contains_key("animation_time");
+                                    let moveable = props.get("moveable").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("yes"));
+                                    let centered = props.get("orientation").is_some_and(|v| v.eq_ignore_ascii_case("CENTER"));
+                                    if !fullscreen && !animated && !is_hud_blocklisted(&lower_name) && (moveable || centered) {
+                                        if let Some((raw_w, raw_h)) = props.get("size").and_then(|s| parse_dim_pair(s)) {
+                                            if raw_w >= 120 && raw_h >= 100 {
+                                                let (pos_x, pos_y) = props.get("position").and_then(|p| parse_dim_pair(p)).unwrap_or((0, 0));
+                                                // Centered windows in EU4 occasionally declare placeholder sizes
+                                                // (e.g. `1000x1000` with `pos = (-380, -290)`). Bound by `2*|pos|`
+                                                // when centered with negative offsets so we never over-clamp.
+                                                let (eff_w, eff_h) = if centered {
+                                                    let ew = if pos_x < -80 { raw_w.min((-pos_x).saturating_mul(2)) } else { raw_w };
+                                                    let eh = if pos_y < -80 { raw_h.min((-pos_y).saturating_mul(2)) } else { raw_h };
+                                                    (ew.max(120), eh.max(100))
+                                                } else {
+                                                    (raw_w, raw_h)
+                                                };
+                                                found.push((lower_name, WindowMeta { width: eff_w, height: eff_h, moveable, centered }));
+                                            }
+                                        }
+                                    }
+                                }
+                                i = wc + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+fn record_gui_windows(text: &str) {
+    let entries = catalog_gui_windows(text);
+    if entries.is_empty() {
+        return;
+    }
+    let mut map = window_catalog().write().unwrap_or_else(|e| e.into_inner());
+    for (name, meta) in entries {
+        if map.len() < MAX_CATALOG_WINDOWS || map.contains_key(&name) {
+            map.insert(name, meta);
+        }
+    }
+}
+
+/// Computes the clamped top-left position of a window inside the live logical
+/// viewport, keeping the window below the topbar whenever vertical room allows
+/// and keeping its bottom edge visible above `bottom_margin`.
+fn clamp_window_position(pos: WindowPos, meta: WindowMeta, vp: ViewportBounds) -> WindowPos {
+    let nx = if meta.width <= vp.width { pos.x.clamp(0, vp.width - meta.width) } else { (vp.width - meta.width) / 2 };
+    let max_y = (vp.height - meta.height - vp.bottom_margin).max(0);
+    let min_y = vp.topbar_margin.min(max_y);
+    let ny = pos.y.clamp(min_y, max_y);
+    WindowPos { x: nx, y: ny }
+}
+
+fn pack_window_pos(pos: WindowPos) -> usize {
+    (pos.x as u32 as u64 | (pos.y as u32 as u64) << 32) as usize
+}
+
+fn read_window_name(m: &Memory, root: GuiWindow) -> Option<String> {
+    let gui = GuiElement::from_addr(root.gui_addr())?;
+    if gui.vslot(m, GuiElement::NAME).ok()? != m.at(functions::WINDOW_NAME) {
+        return None;
+    }
+    let ptr = functions::WINDOW_NAME.call(m, [gui.addr()]).ok()?;
+    let bytes = NativeString::from_addr(ptr)?.read(m).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn live_scene_size(m: &Memory) -> Option<(i32, i32)> {
+    let mgr = GuiManager::current(m).ok()??;
+    let scene = mgr.scene(m).ok()??;
+    let [w, h] = scene.size().read_array(m).ok()?;
+    (w >= 640 && h >= 480).then_some((w, h))
+}
+
+/// Clamps an already-verified top-level `GuiWindow` back into the live logical
+/// viewport if showing it left it off-screen or tucked behind the topbar.
+///
+/// Called from `window_ordering`'s existing `WINDOW_SHOW` / root-show observers
+/// on the main thread.
+pub(crate) fn clamp_shown_window(m: &Memory, root: GuiWindow) {
+    if !popup_clamping_enabled() || !crate::in_game(m) {
+        return;
+    }
+    if CLAMPING_NOW.swap(true, Ordering::Acquire) {
+        return;
+    }
+    clamp_shown_window_inner(m, root);
+    CLAMPING_NOW.store(false, Ordering::Release);
+}
+
+fn clamp_shown_window_inner(m: &Memory, root: GuiWindow) {
+    if !root.is_class(m, classes::WINDOW).unwrap_or(false) {
+        return;
+    }
+    let Some(name) = read_window_name(m, root) else {
+        return;
+    };
+    let lower_name = name.to_ascii_lowercase();
+    let meta = {
+        let map = window_catalog().read().unwrap_or_else(|e| e.into_inner());
+        map.get(&lower_name).copied()
+    };
+    let Some(meta) = meta else {
+        return;
+    };
+    let Some((sw, sh)) = live_scene_size(m) else {
+        return;
+    };
+    let Ok([x, y]) = root.position().read_array(m) else {
+        return;
+    };
+    let cfg = CONFIG.get().copied().unwrap_or_default();
+    let vp = ViewportBounds { width: sw, height: sh, topbar_margin: cfg.topbar_margin, bottom_margin: cfg.bottom_margin };
+    let current = WindowPos { x, y };
+    let clamped = clamp_window_position(current, meta, vp);
+    if clamped == current {
+        return;
+    }
+    if root.vslot(m, GuiWindow::SET_POSITION).ok() != Some(m.at(functions::SET_POSITION)) {
+        return;
+    }
+    if functions::SET_POSITION.call(m, [root.addr(), pack_window_pos(clamped)]).is_ok() {
+        WINDOWS_CLAMPED.fetch_add(1, Ordering::Relaxed);
+        let should_log = {
+            let mut seen = logged_clamps().write().unwrap_or_else(|e| e.into_inner());
+            seen.len() < MAX_LOGGED_CLAMPS && seen.insert(lower_name)
+        };
+        if should_log {
+            log!(
+                "responsive_ui: clamped top-level window {name:?} ({}x{}, mov={}, center={}) from ({},{}) -> ({},{}) in {}x{}",
+                meta.width,
+                meta.height,
+                meta.moveable,
+                meta.centered,
+                current.x,
+                current.y,
+                clamped.x,
+                clamped.y,
+                sw,
+                sh
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1580,5 +2182,142 @@ guiTypes = {
         // At 860 logical height, Atlas top would be 66 < 112 -> clamped to -318.
         let vp860 = Viewport { logical_w: 1528, logical_h: 860, scale: 1.67, source: "test" };
         assert!(transform_topbar_atlas(atlas, vp860).contains("y = -318"));
+    }
+
+    #[test]
+    fn dead_zone_missions_adapts_mt3_and_skips_vanilla_without_1440_pairs() {
+        let vp = Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" };
+        let spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("missions")).copied().unwrap();
+
+        let mt3_missions = r#"
+guiTypes = {
+	positionType = { name = "countrymissionsview_scaling_large_min_inc" position = { x = 900 y = 335 } }
+	positionType = { name = "countrymissionsview_scaling_huge_min_inc" position = { x = 1440 y = 335 } }
+	windowType = {
+		name = "countrymissionsview"
+		iconType = {
+			name = "domesticpanel_bg"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_country_mission_view_bg_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_country_mission_view_bg_huge" }
+		}
+		smoothListboxType = {
+			name = "countrymissionsview_missions_gridbox_listbox"
+			if_resolution = { min_height = 868 max_height = 1439 size = { x = 1045 y = 412 } }
+			if_resolution = { min_height = 1440 size = { x = 1045 y = 793 } }
+		}
+		OverlappingElementsBoxType = {
+			name = "countrymissionsview_country_list"
+			if_resolution = { min_height = 868 max_height = 1439 position = { x = 39 y = -64 } }
+			if_resolution = { min_height = 1440 position = { x = 39 y = -83 } }
+		}
+	}
+}
+"#;
+        // target_h = 1176 - 130 = 1046, bg_delta = 1334 - 1046 = 288 -> listbox = 793 - 288 = 505.
+        let out = transform_dead_zone_panel(spec.gui_path, mt3_missions, spec, vp, 24);
+        assert!(out.contains("GFX_country_mission_view_bg_huge"), "{out}");
+        assert!(out.contains("position = { x = 868 y = 335 }"), "{out}");
+        assert!(!out.contains("x = 1440"), "{out}");
+        assert!(out.contains("size = { x = 1045 y = 505 }"), "{out}");
+        assert!(out.contains("position = { x = 39 y = -83 }"), "{out}");
+
+        // Vanilla missions file without 1439/1440 pairs must stay completely untouched.
+        let vanilla_missions = r#"
+guiTypes = {
+	positionType = { name = "countrymissionsview_scaling_large_min_inc" position = { x = 900 y = 186 } }
+	positionType = { name = "countrymissionsview_scaling_huge_min_inc" position = { x = 1080 y = 402 } }
+	windowType = {
+		name = "countrymissionsview"
+		iconType = { name = "domesticpanel_bg" spriteType = "GFX_country_mission_view_bg" }
+	}
+}
+"#;
+        assert_eq!(transform_dead_zone_panel(spec.gui_path, vanilla_missions, spec, vp, 24), vanilla_missions);
+    }
+
+    #[test]
+    fn gui_window_catalog_extracts_popups_and_bounds_centered_placeholders() {
+        let sample = r#"
+guiTypes = {
+	windowType = {
+		name = "topbar"
+		fullScreen = yes
+		size = { x = 2048 y = 100 }
+	}
+	windowType = {
+		name = "countrydiplomacyview"
+		hide_position = { x = -600 y = 140 }
+		animation_time = 300
+		size = { x = 582 y = 928 }
+		moveable = 0
+	}
+	windowType = {
+		name = "modifier_window"
+		position = { x = -380 y = -290 }
+		size = { x = 1000 y = 1000 }
+		Orientation = "CENTER"
+		moveable = 0
+	}
+	windowType = {
+		name = "EventWindow"
+		position = { x = 0 y = -250 }
+		size = { x = 564 y = 620 }
+		Orientation = "CENTER"
+		moveable = 1
+	}
+	eu3dialogtype = {
+		name = "DefaultDialog"
+		position = { x = -225 y = -160 }
+		size = { x = 500 y = 320 }
+		Orientation = "CENTER"
+		moveable = 1
+	}
+}
+"#;
+        let map: HashMap<String, WindowMeta> = catalog_gui_windows(sample).into_iter().collect();
+        assert!(!map.contains_key("topbar"), "fullscreen HUD must be skipped");
+        assert!(!map.contains_key("countrydiplomacyview"), "sliding animated panels must be skipped");
+        assert_eq!(map.get("modifier_window"), Some(&WindowMeta { width: 760, height: 580, moveable: false, centered: true }));
+        assert_eq!(map.get("eventwindow"), Some(&WindowMeta { width: 564, height: 620, moveable: true, centered: true }));
+        assert_eq!(map.get("defaultdialog"), Some(&WindowMeta { width: 450, height: 320, moveable: true, centered: true }));
+    }
+
+    #[test]
+    fn clamp_window_position_keeps_popups_below_topbar_and_inside_viewport() {
+        let vp1200 = ViewportBounds { width: 2866, height: 1200, topbar_margin: 96, bottom_margin: 24 };
+        let hre = WindowMeta { width: 750, height: 740, moveable: true, centered: true };
+        // Already centered and inside bounds -> untouched.
+        assert_eq!(clamp_window_position(WindowPos { x: 808, y: 230 }, hre, vp1200), WindowPos { x: 808, y: 230 });
+        // Dragged off right and bottom -> clamped cleanly back inside.
+        assert_eq!(clamp_window_position(WindowPos { x: 2500, y: 800 }, hre, vp1200), WindowPos { x: 2116, y: 436 });
+        // High gui_scale (logical_h = 840): relaxes topbar_margin smoothly so bottom stays above bottom_margin.
+        let vp840 = ViewportBounds { width: 1493, height: 840, topbar_margin: 96, bottom_margin: 24 };
+        assert_eq!(clamp_window_position(WindowPos { x: 100, y: 50 }, hre, vp840), WindowPos { x: 100, y: 76 });
+        // Window taller than viewport -> top anchored at 0 so title bar stays reachable.
+        let vp700 = ViewportBounds { width: 1244, height: 700, topbar_margin: 96, bottom_margin: 24 };
+        assert_eq!(clamp_window_position(WindowPos { x: -40, y: -20 }, hre, vp700), WindowPos { x: 0, y: 0 });
+    }
+
+    #[test]
+    fn scale_advisor_classifies_tiers_and_recommends_sweet_spot() {
+        // 3440x1440 @ 1.20 -> 2866x1200 (Responsive, recommends 1.20).
+        let uw = assess_gui_scale(Viewport { logical_w: 2866, logical_h: 1200, scale: 1.2, source: "test" });
+        assert_eq!(uw.tier, ScaleTier::Responsive);
+        assert!((uw.recommended_scale - 1.2).abs() < 0.01);
+
+        // 3840x2160 @ 1.00 -> Tiny, recommends 1.50 (logical_h = 1440).
+        let uhd_tiny = assess_gui_scale(Viewport { logical_w: 3840, logical_h: 2160, scale: 1.0, source: "test" });
+        assert_eq!(uhd_tiny.tier, ScaleTier::Tiny);
+        assert!((uhd_tiny.recommended_scale - 1.5).abs() < 0.01);
+
+        // 2560x1440 @ 1.80 -> 1422x800 (Cramped, recommends 1.20).
+        let qhd_cramped = assess_gui_scale(Viewport { logical_w: 1422, logical_h: 800, scale: 1.8, source: "test" });
+        assert_eq!(qhd_cramped.tier, ScaleTier::Cramped);
+        assert!((qhd_cramped.recommended_scale - 1.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn hud_blocklist_is_sorted_for_binary_search() {
+        assert!(HUD_BLOCKLIST.windows(2).all(|w| w[0] < w[1]), "HUD_BLOCKLIST must remain sorted ASCII-ascending");
     }
 }
