@@ -2688,13 +2688,13 @@ fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String
         }
     }
     // Nudge monarch-power, manpower, and sailors icons slightly left for room.
+    // Shrink the manpower icon (`scale 0.952 -> 0.78`, `x=550, y=44`) so 6-char
+    // manpower values like `96,238` never get occluded by the rightmost soldier.
     // Keep estate icons at their exact original X so they stay clear of dividers.
     for (kind, name, old_x, new_x) in [
         ("iconType", "icon_ADM", 374, 370),
         ("iconType", "icon_DIP", 375, 371),
         ("iconType", "icon_MIL", 375, 371),
-        ("iconType", "icon_manpower", 554, 551),
-        ("guiButtonType", "mtui_tb_icon_manpower_click", 554, 551),
         ("iconType", "icon_sailors", 557, 550),
         ("guiButtonType", "mtui_tb_icon_sailors_click", 557, 550),
     ] {
@@ -2706,18 +2706,29 @@ fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String
             }
         }
     }
+    for (kind, name) in [("iconType", "icon_manpower"), ("guiButtonType", "mtui_tb_icon_manpower_click")] {
+        if let Some((o, c)) = find_named_block(prefix, kind, name) {
+            let b = &prefix[o + 1..c];
+            if find_xy_pair(b, "position").is_some_and(|(_, _, x, y)| x == 554 && y == 42) {
+                push_xy_x_edit(b, o + 1, "position", 550, edits);
+                push_xy_y_edit(b, o + 1, "position", 44, edits);
+                push_float_prop_edit(b, o + 1, "scale", "0.78", edits);
+                n += 1;
+            }
+        }
+    }
     // Widen right-aligned numeric boxes purely leftward (keeping right edges inside
     // each column's recessed border so text never collides with gold dividers).
     for (name, old_x, new_x, old_w, new_w) in [
-        ("text_ADM", 403, 398, 34, 44),
-        ("text_DIP", 403, 398, 34, 44),
-        ("text_MIL", 403, 398, 34, 44),
+        ("text_ADM", 403, 396, 34, 44),
+        ("text_DIP", 403, 396, 34, 44),
+        ("text_MIL", 403, 396, 34, 44),
         ("text_gold", 477, 471, 47, 53),
         ("mtui_tb_income", 477, 471, 47, 53),
         ("mtui_tb_expense", 477, 471, 47, 53),
-        ("mtui_tb_milbudget", 581, 576, 45, 50),
-        ("text_manpower", 581, 576, 45, 50),
-        ("text_sailors", 581, 571, 45, 55),
+        ("mtui_tb_milbudget", 581, 578, 45, 50),
+        ("text_manpower", 581, 569, 45, 59),
+        ("text_sailors", 581, 573, 45, 55),
         ("mtui_tb_pop", 1015, 1010, 58, 64),
         ("mtui_tb_growth", 1015, 1010, 58, 64),
         ("mtui_tb_wealth", 1015, 1010, 58, 64),
@@ -3936,6 +3947,8 @@ guiTypes = {
 		instantTextBoxType = { name = "text_merchants" position = { x = 179 y = 77 } maxWidth = 64 }
 		iconType = { name = "icon_ADM" position = { x = 374 y = 10 } }
 		instantTextBoxType = { name = "text_ADM" position = { x = 403 y = 12 } maxWidth = 34 }
+		iconType = { name = "icon_manpower" position = { x = 554 y = 42 } scale = 0.952 }
+		instantTextBoxType = { name = "text_manpower" position = { x = 581 y = 42 } maxWidth = 45 }
 		iconType = { name = "icon_sailors" position = { x = 557 y = 73 } }
 		instantTextBoxType = { name = "text_sailors" position = { x = 581 y = 71 } maxWidth = 45 }
 		instantTextBoxType = { name = "mtui_tb_pop" position = { x = 1015 y = 12 } maxWidth = 58 }
@@ -3959,9 +3972,11 @@ guiTypes = {
         let atlas_big = transform_topbar_atlas(atlas, vp140, true);
         assert!(atlas_big.contains("name = \"text_merchants\" position = { x = 179 y = 73 }"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"icon_ADM\" position = { x = 370 y = 10 }"), "{atlas_big}");
-        assert!(atlas_big.contains("name = \"text_ADM\" position = { x = 398 y = 12 } maxWidth = 44"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"text_ADM\" position = { x = 396 y = 12 } maxWidth = 44"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"icon_manpower\" position = { x = 550 y = 44 } scale = 0.78"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"text_manpower\" position = { x = 569 y = 42 } maxWidth = 59"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"icon_sailors\" position = { x = 550 y = 73 }"), "{atlas_big}");
-        assert!(atlas_big.contains("name = \"text_sailors\" position = { x = 571 y = 71 } maxWidth = 55"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"text_sailors\" position = { x = 573 y = 71 } maxWidth = 55"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"mtui_tb_pop\" position = { x = 1010 y = 12 } maxWidth = 64"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"mtui_tb_no_loy\" position = { x = 1098 y = 42 } maxWidth = 44"), "{atlas_big}");
         assert!(atlas_big.contains("size = { x = 1304 y = 898 }"), "{atlas_big}");
