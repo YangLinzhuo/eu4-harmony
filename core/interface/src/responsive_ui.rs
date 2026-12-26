@@ -861,6 +861,13 @@ pub fn plan(plan: &mut Plan) {
                 edit: Arc::new(move |_path, text| Ok(transform_province_view_loc(text))),
             },
         );
+        plan.add(
+            &physfs::normalize("interface/speed_controls.gui"),
+            Addition::DynamicEdit {
+                what: "MT3-CN duplicate date day suffix cleanup",
+                edit: Arc::new(move |_path, text| Ok(transform_speed_controls_gui(text))),
+            },
+        );
     }
 
     if cfg.expand_panels {
@@ -2091,9 +2098,27 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         }
     }
 
+    // Vertically center `province_tab1_culture` (`95 -> 91`) and `religion`
+    // (`326 -> 323`) inside their 20px dark frames so Chinese glyphs never touch
+    // the bottom border.
+    if let Some((o, c)) = find_named_block(pw_body, "instantTextBoxType", "province_tab1_culture") {
+        let b = &pw_body[o + 1..c];
+        if find_xy_pair(b, "position").is_some_and(|(_, _, x, y)| x == 377 && y == 95) {
+            push_xy_y_edit(b, pw_base + o + 1, "position", 91, &mut edits);
+            fields_refined += 1;
+        }
+    }
+    if let Some((o, c)) = find_named_block(pw_body, "instantTextBoxType", "religion") {
+        let b = &pw_body[o + 1..c];
+        if find_xy_pair(b, "position").is_some_and(|(_, _, x, y)| x == 384 && y == 326) {
+            push_xy_y_edit(b, pw_base + o + 1, "position", 323, &mut edits);
+            fields_refined += 1;
+        }
+    }
+
     // Nudge the 7 left-side resource/industry icons in `province_tab1_eco` left by
-    // 4-5px, align both total boxes cleanly in `52..175` (clear of icons and divider),
-    // and widen the 4 tax rows (`145 -> 154px`, clear of `tradevalue` at 333).
+    // 4-5px, align both total boxes cleanly in `52..175` (vertically centered in
+    // their recessed frames), and center/widen the 4 tax rows (`145 -> 154px`).
     if let Some((eco_o, eco_c)) = find_named_block(pw_body, "windowType", "province_tab1_eco") {
         let eco_body = &pw_body[eco_o + 1..eco_c];
         let eco_base = pw_base + eco_o + 1;
@@ -2114,21 +2139,31 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
                 }
             }
         }
-        for (name, old_x) in [("province_tab1_eco_total_resource", 44), ("province_tab1_eco_total_industry", 48)] {
+        for (name, old_x, old_y, new_y) in [
+            ("province_tab1_eco_total_resource", 44, 37, 35),
+            ("province_tab1_eco_total_industry", 48, 77, 76),
+        ] {
             if let Some((o, c)) = find_named_block(eco_body, "instantTextBoxType", name) {
                 let b = &eco_body[o + 1..c];
-                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == old_x) && extract_int_in_block(b, "maxWidth") == Some(140) {
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, y)| x == old_x && y == old_y) && extract_int_in_block(b, "maxWidth") == Some(140) {
                     push_xy_x_edit(b, eco_base + o + 1, "position", 52, &mut edits);
+                    push_xy_y_edit(b, eco_base + o + 1, "position", new_y, &mut edits);
                     push_int_prop_edit(b, eco_base + o + 1, "maxWidth", 123, &mut edits);
                     fields_refined += 1;
                 }
             }
         }
-        for name in ["province_tab1_eco8", "province_tab1_eco9", "province_tab1_eco10", "province_tab1_eco11"] {
+        for (name, old_y, new_y) in [
+            ("province_tab1_eco8", 36, 35),
+            ("province_tab1_eco9", 56, 55),
+            ("province_tab1_eco11", 76, 75),
+            ("province_tab1_eco10", 96, 95),
+        ] {
             if let Some((o, c)) = find_named_block(eco_body, "instantTextBoxType", name) {
                 let b = &eco_body[o + 1..c];
-                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 180) && extract_int_in_block(b, "maxWidth") == Some(145) {
-                    push_xy_x_edit(b, eco_base + o + 1, "position", 177, &mut edits);
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, y)| x == 180 && y == old_y) && extract_int_in_block(b, "maxWidth") == Some(145) {
+                    push_xy_x_edit(b, eco_base + o + 1, "position", 179, &mut edits);
+                    push_xy_y_edit(b, eco_base + o + 1, "position", new_y, &mut edits);
                     push_int_prop_edit(b, eco_base + o + 1, "maxWidth", 154, &mut edits);
                     fields_refined += 1;
                 }
@@ -2641,17 +2676,19 @@ fn scale_direct_window_xy(body: &str, base: usize, scale: f32, edits: &mut Vec<(
 /// and PopDisplay population/wealth/estate percentages never overlap their icons.
 fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String)>) -> usize {
     let mut n = 0usize;
-    // Drop envoy counts 4px clear of the lower curved gold portrait rim (`77 -> 81`).
+    // Lift envoy counts 4px (`77 -> 73`) squarely inside the red ribbon and clear
+    // of the topbar bottom gold frame border.
     for name in ["text_merchants", "text_settlers", "text_diplomats", "text_missionaries"] {
         if let Some((o, c)) = find_named_block(prefix, "instantTextBoxType", name) {
             let b = &prefix[o + 1..c];
             if find_xy_pair(b, "position").is_some_and(|(_, _, _, y)| y == 77) {
-                push_xy_y_edit(b, o + 1, "position", 81, edits);
+                push_xy_y_edit(b, o + 1, "position", 73, edits);
                 n += 1;
             }
         }
     }
-    // Nudge monarch-power, manpower, sailors, and estate icons slightly left for room.
+    // Nudge monarch-power, manpower, and sailors icons slightly left for room.
+    // Keep estate icons at their exact original X so they stay clear of dividers.
     for (kind, name, old_x, new_x) in [
         ("iconType", "icon_ADM", 374, 370),
         ("iconType", "icon_DIP", 375, 371),
@@ -2660,14 +2697,6 @@ fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String
         ("guiButtonType", "mtui_tb_icon_manpower_click", 554, 551),
         ("iconType", "icon_sailors", 557, 550),
         ("guiButtonType", "mtui_tb_icon_sailors_click", 557, 550),
-        ("guiButtonType", "mtui_tb_no_loy_click", 1087, 1084),
-        ("guiButtonType", "mtui_tb_no_pow_click", 1088, 1085),
-        ("guiButtonType", "mtui_tb_bg_loy_click", 1151, 1148),
-        ("guiButtonType", "mtui_tb_bg_pow_click", 1152, 1149),
-        ("guiButtonType", "mtui_tb_cl_loy_click", 1215, 1212),
-        ("guiButtonType", "mtui_tb_cl_pow_click", 1216, 1213),
-        ("guiButtonType", "mtui_tb_tr_loy_click", 1279, 1276),
-        ("guiButtonType", "mtui_tb_tr_pow_click", 1280, 1277),
     ] {
         if let Some((o, c)) = find_named_block(prefix, kind, name) {
             let b = &prefix[o + 1..c];
@@ -2677,7 +2706,8 @@ fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String
             }
         }
     }
-    // Widen right-aligned numeric boxes into available right margin + cleared icon space.
+    // Widen right-aligned numeric boxes purely leftward (keeping right edges inside
+    // each column's recessed border so text never collides with gold dividers).
     for (name, old_x, new_x, old_w, new_w) in [
         ("text_ADM", 403, 398, 34, 44),
         ("text_DIP", 403, 398, 34, 44),
@@ -2685,20 +2715,20 @@ fn push_topbar_numeric_edits(prefix: &str, edits: &mut Vec<(usize, usize, String
         ("text_gold", 477, 471, 47, 53),
         ("mtui_tb_income", 477, 471, 47, 53),
         ("mtui_tb_expense", 477, 471, 47, 53),
-        ("mtui_tb_milbudget", 581, 577, 45, 54),
-        ("text_manpower", 581, 577, 45, 54),
-        ("text_sailors", 581, 574, 45, 57),
-        ("mtui_tb_pop", 1015, 1011, 58, 66),
-        ("mtui_tb_growth", 1015, 1011, 58, 66),
-        ("mtui_tb_wealth", 1015, 1011, 58, 66),
-        ("mtui_tb_no_loy", 1105, 1102, 38, 45),
-        ("mtui_tb_no_pow", 1105, 1102, 38, 45),
-        ("mtui_tb_bg_loy", 1169, 1166, 38, 45),
-        ("mtui_tb_bg_pow", 1169, 1166, 38, 45),
-        ("mtui_tb_cl_loy", 1233, 1230, 38, 45),
-        ("mtui_tb_cl_pow", 1233, 1230, 38, 45),
-        ("mtui_tb_tr_loy", 1297, 1294, 38, 45),
-        ("mtui_tb_tr_pow", 1297, 1294, 38, 45),
+        ("mtui_tb_milbudget", 581, 576, 45, 50),
+        ("text_manpower", 581, 576, 45, 50),
+        ("text_sailors", 581, 571, 45, 55),
+        ("mtui_tb_pop", 1015, 1010, 58, 64),
+        ("mtui_tb_growth", 1015, 1010, 58, 64),
+        ("mtui_tb_wealth", 1015, 1010, 58, 64),
+        ("mtui_tb_no_loy", 1105, 1098, 38, 44),
+        ("mtui_tb_no_pow", 1105, 1098, 38, 44),
+        ("mtui_tb_bg_loy", 1169, 1162, 38, 44),
+        ("mtui_tb_bg_pow", 1169, 1162, 38, 44),
+        ("mtui_tb_cl_loy", 1233, 1226, 38, 44),
+        ("mtui_tb_cl_pow", 1233, 1226, 38, 44),
+        ("mtui_tb_tr_loy", 1297, 1290, 38, 44),
+        ("mtui_tb_tr_pow", 1297, 1290, 38, 44),
     ] {
         if let Some((o, c)) = find_named_block(prefix, "instantTextBoxType", name) {
             let b = &prefix[o + 1..c];
@@ -2828,9 +2858,9 @@ fn transform_core_tooltip(text: &str) -> String {
     apply_byte_edits(text, edits)
 }
 
-/// Restores MT3's exact 6-column alignment across Page 1 (`Disp_Pop0`) and
-/// Page 2 (`Disp_Pop1`, toggled via `A`) in MT3-CN's `SYS-Disp_Pop_l_english.yml`,
-/// compensating for bloated legacy bitmap-font spaces in Harmony's TTF renderer.
+/// Restores exact column alignment across Page 1 (`Disp_Pop0`), Page 2
+/// (`Disp_Pop1`), and Page 4 (`Disp_Pop3`, labor supply/demand/balance) in
+/// MT3-CN's `SYS-Disp_Pop_l_english.yml` under Harmony's TTF font metrics.
 fn transform_disp_pop_loc(text: &str) -> String {
     if !text.contains('\x10') {
         return text.to_string();
@@ -2856,14 +2886,14 @@ fn transform_disp_pop_loc(text: &str) -> String {
             } else if key == "Disp_Pop0_PopBirth:" {
                 fixed = fixed.replace("£4px£§Y", "£16px£§Y");
             } else if key != "Disp_Pop0_PopTotal:" {
-                fixed = fixed.replace("£33px£§", "£45px£§");
+                fixed = fixed.replace("£33px£§", "£40px£§");
             }
             if fixed != raw_line {
                 changed += 1;
             }
             fixed
         } else if trimmed.starts_with("Disp_Pop0_IdealSize:") {
-            let fixed = raw_line.replace("                             £3px£", "£80px££4px£");
+            let fixed = raw_line.replace("                             £3px£", "£80px££21px£").replace("]  [", "]  £3px£[");
             if fixed != raw_line {
                 changed += 1;
             }
@@ -2874,7 +2904,7 @@ fn transform_disp_pop_loc(text: &str) -> String {
             || trimmed.starts_with("Disp_Pop0_LuxuryExpec:")
             || trimmed.starts_with("Disp_Pop0_Knowledge:")
         {
-            let fixed = raw_line.replace("£44px£", "£38px£").replace("£32px£", "£26px£").replace("%£3px£", "%£2px£");
+            let fixed = raw_line.replace("%£3px£", "%£6px£");
             if fixed != raw_line {
                 changed += 1;
             }
@@ -2893,15 +2923,33 @@ fn transform_disp_pop_loc(text: &str) -> String {
             fixed
         } else if trimmed.starts_with("Disp_Pop1_CorruptionInc:") {
             let fixed = raw_line
-                .replace("£80px££80px££70px£                ", "£80px££80px££44px£")
+                .replace("£80px££80px££70px£                ", "£80px££80px££50px££18px£")
                 .replace("§! £7px£§", "§!  §")
                 .replace("§! £5px£§", "§!  §");
             if fixed != raw_line {
                 changed += 1;
             }
             fixed
+        } else if trimmed.starts_with("Disp_Pop1_TaxRate:") {
+            let fixed = raw_line.replace("£24px£§T", "£28px£§T").replace("§! £21px£§", "§!   £10px£§");
+            if fixed != raw_line {
+                changed += 1;
+            }
+            fixed
+        } else if trimmed.starts_with("Disp_Pop1_Taxes:") {
+            let fixed = raw_line.replace("£2px£§R", "£9px£§R").replace("§! £7px£§", "§!  §");
+            if fixed != raw_line {
+                changed += 1;
+            }
+            fixed
         } else if trimmed.starts_with("Disp_Pop1_") {
-            let fixed = raw_line.replace("§! £7px£§", "§!  §").replace("§! £21px£§", "§!   £3px£§");
+            let fixed = raw_line.replace("£16px£§", "£23px£§").replace("§! £7px£§", "§!  §");
+            if fixed != raw_line {
+                changed += 1;
+            }
+            fixed
+        } else if trimmed.starts_with("Disp_Pop3:") {
+            let fixed = align_disp_pop3_labor(raw_line);
             if fixed != raw_line {
                 changed += 1;
             }
@@ -2912,9 +2960,55 @@ fn transform_disp_pop_loc(text: &str) -> String {
         out.push_str(&line);
     }
     if changed > 0 {
-        log!("responsive_ui: SYS-Disp_Pop_l_english.yml aligned {changed} 6-column population tooltip row(s)");
+        log!("responsive_ui: SYS-Disp_Pop_l_english.yml aligned {changed} population tooltip row(s)");
     }
     out
+}
+
+/// Replaces MT3-CN's ragged hand-typed ASCII space gaps in `Disp_Pop3` (Page 4
+/// labor supply/demand/balance) with exact `£Npx£` pixel spacers so all 3 `合计`
+/// headers and all 18 class rows align on one vertical column (`x = 150px`).
+fn align_disp_pop3_labor(line: &str) -> String {
+    let Some(first_q) = line.find('"') else {
+        return line.to_string();
+    };
+    let Some(last_q) = line.rfind('"') else {
+        return line.to_string();
+    };
+    if last_q <= first_q {
+        return line.to_string();
+    }
+    let body = &line[first_q + 1..last_q];
+    let mut parts = Vec::new();
+    for seg in body.split("\\n") {
+        let fixed = if let Some(sp) = seg.find("             §O") {
+            let mut end = sp;
+            while end < seg.len() && seg.as_bytes()[end] == b' ' {
+                end += 1;
+            }
+            let prefix = seg[..sp].trim_end_matches(' ');
+            format!("{prefix}£50px££18px£{}", &seg[end..])
+        } else if let Some(col_end) = seg.find("§!                           ") {
+            let mut val_start = col_end + "§!".len();
+            while val_start < seg.len() && seg.as_bytes()[val_start] == b' ' {
+                val_start += 1;
+            }
+            let label = &seg[..col_end + "§!".len()];
+            let val = &seg[val_start..];
+            let spacer = if val.contains("_RE") || val.contains("[RE_") || val.contains("_LT") || val.contains("[LT_") {
+                "£80px££4px£"
+            } else if val.contains("_NM") || val.contains("[NM_") {
+                "£80px££21px£"
+            } else {
+                "£80px££37px£"
+            };
+            format!("{label}{spacer}{val}")
+        } else {
+            seg.to_string()
+        };
+        parts.push(fixed);
+    }
+    format!("{}\"{}\"{}", &line[..first_q], parts.join("\\n"), &line[last_q + 1..])
 }
 
 /// Replaces inter-column gaps `]...[` inside a single MT3 localisation row with
@@ -2984,6 +3078,28 @@ fn transform_province_view_loc(text: &str) -> String {
         log!("responsive_ui: 000_Province_View_l_english.yml aligned {changed} province tax row spacer(s)");
     }
     out
+}
+
+/// Clears MT3-CN's legacy `DateTextDay` (`DATE_DAY_SUFFIX` = `"日"`) in
+/// `speed_controls.gui` because Harmony's `EU4HARMONY_DATE` already writes
+/// `$YEAR$年$MONTH_NUMBER$月$DAY$日` (preventing `"1718年1月1日 日"`), and
+/// shifts `DateText` right by +15px to re-center inside the date box.
+fn transform_speed_controls_gui(text: &str) -> String {
+    let Some((day_o, day_c)) = find_named_block(text, "instantTextBoxType", "DateTextDay") else {
+        return text.to_string();
+    };
+    let mut edits = Vec::new();
+    if !push_quoted_prop_edit(&text[day_o + 1..day_c], day_o + 1, "text", "DATE_DAY_SUFFIX", "", &mut edits) {
+        return text.to_string();
+    }
+    if let Some((dt_o, dt_c)) = find_named_block(text, "instantTextBoxType", "DateText") {
+        let dt_body = &text[dt_o + 1..dt_c];
+        if find_xy_pair(dt_body, "position").is_some_and(|(_, _, x, _)| x == -360) {
+            push_xy_x_edit(dt_body, dt_o + 1, "position", -345, &mut edits);
+        }
+    }
+    log!("responsive_ui: speed_controls.gui cleared duplicate DATE_DAY_SUFFIX and centered DateText");
+    apply_byte_edits(text, edits)
 }
 
 /// Fast byte prefilter for `Plan::add_to_every` before decoding `.gui` files.
@@ -3841,13 +3957,13 @@ guiTypes = {
         // With expand_panels=true on 2457x1028 (`gui_scale=1.40`), Topbar widens and Atlas scales up ~1.235x cleanly.
         let vp140 = Viewport { logical_w: 2457, logical_h: 1028, scale: 1.4, source: "test" };
         let atlas_big = transform_topbar_atlas(atlas, vp140, true);
-        assert!(atlas_big.contains("name = \"text_merchants\" position = { x = 179 y = 81 }"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"text_merchants\" position = { x = 179 y = 73 }"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"icon_ADM\" position = { x = 370 y = 10 }"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"text_ADM\" position = { x = 398 y = 12 } maxWidth = 44"), "{atlas_big}");
         assert!(atlas_big.contains("name = \"icon_sailors\" position = { x = 550 y = 73 }"), "{atlas_big}");
-        assert!(atlas_big.contains("name = \"text_sailors\" position = { x = 574 y = 71 } maxWidth = 57"), "{atlas_big}");
-        assert!(atlas_big.contains("name = \"mtui_tb_pop\" position = { x = 1011 y = 12 } maxWidth = 66"), "{atlas_big}");
-        assert!(atlas_big.contains("name = \"mtui_tb_no_loy\" position = { x = 1102 y = 42 } maxWidth = 45"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"text_sailors\" position = { x = 571 y = 71 } maxWidth = 55"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"mtui_tb_pop\" position = { x = 1010 y = 12 } maxWidth = 64"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"mtui_tb_no_loy\" position = { x = 1098 y = 42 } maxWidth = 44"), "{atlas_big}");
         assert!(atlas_big.contains("size = { x = 1304 y = 898 }"), "{atlas_big}");
         assert!(atlas_big.contains("quadTextureSprite = \"GFX_event_bg_transparency\""), "{atlas_big}");
         assert!(atlas_big.contains("name = \"mtui_atlas_bg_scaled\" spriteType = \"GFX_mtui_atlas_bg\""), "{atlas_big}");
@@ -3872,14 +3988,30 @@ guiTypes = {
             " Disp_Pop0_PopRatio: \"r:£10px£ §T[GV_SF_Ratio]      [GV_RE_Ratio]       [GV_NM_Ratio]\\n\"\n",
             " Disp_Pop0_IdealSize: \"i                             £3px£§Y[a]  [b]§!\\n\"\n",
             " Disp_Pop1_Header: \"\\n                            £mod_pop_SF£\\n\"\n",
-            " Disp_Pop1_Wealth: \"w §v[a]§! £7px£§v[b]§!\\n\"\n",
+            " Disp_Pop1_Wealth: \"w£16px£§v[a]§! £7px£§v[b]§!\\n\"\n",
+            " Disp_Pop1_TaxRate: \"t£24px£§T[a]§! £21px£§T[b]§!\\n\"\n",
+            " Disp_Pop3: \"\x10a\x10b             §O\x10c§!\\n",
+            "§Y\x10a\x10b§!                           §Y[GV_WK_SF]§!\\n",
+            "§T\x10a\x10b\x10c\x10d§!                               §Y[GV_WK_RE]§!\"\n",
         );
         let disp_out = transform_disp_pop_loc(disp_pop);
         assert!(disp_out.contains("[GV_SF_Total]  [GV_RE_Total]  [GV_NM_Total]"), "{disp_out}");
         assert!(disp_out.contains("r:£20px£ §T[GV_SF_Ratio]   £3px£[GV_RE_Ratio]   £3px£[GV_NM_Ratio]"), "{disp_out}");
-        assert!(disp_out.contains("i£80px££4px£§Y[a]  [b]§!"), "{disp_out}");
+        assert!(disp_out.contains("i£80px££21px£§Y[a]  £3px£[b]§!"), "{disp_out}");
         assert!(disp_out.contains("\\n                 £mod_pop_SF£"), "{disp_out}");
-        assert!(disp_out.contains("§v[a]§!  §v[b]§!"), "{disp_out}");
+        assert!(disp_out.contains("w£23px£§v[a]§!  §v[b]§!"), "{disp_out}");
+        assert!(disp_out.contains("t£28px£§T[a]§!   £10px£§T[b]§!"), "{disp_out}");
+        assert!(disp_out.contains("£50px££18px£§O"), "{disp_out}");
+        assert!(disp_out.contains("§!£80px££37px£§Y[GV_WK_SF]§!"), "{disp_out}");
+        assert!(disp_out.contains("§!£80px££4px£§Y[GV_WK_RE]§!"), "{disp_out}");
+
+        let spd = concat!(
+            "guiTypes = { instantTextBoxType = { name = \"DateText\" position = { x = -360 y = 13 } } ",
+            "instantTextBoxType = { name = \"DateTextDay\" text = \"DATE_DAY_SUFFIX\" } }",
+        );
+        let spd_out = transform_speed_controls_gui(spd);
+        assert!(spd_out.contains("x = -345"), "{spd_out}");
+        assert!(spd_out.contains("text = \"\""), "{spd_out}");
 
         let pv_loc = concat!(
             " province_tab1_eco8: \"\x10z£20px£§G[w]§!¤\"\n",
@@ -4013,9 +4145,9 @@ guiTypes = {
         assert!(pv_out.contains("name = \"province_tab1_pop2_a\" position = { x = 102 y = 101 } maxWidth = 88 format = right"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol1_b\" position = { x = 44 y = 40 } maxWidth = 76"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol5_2\" position = { x = 129 y = 80 } maxWidth = 142"), "{pv_out}");
-        assert!(pv_out.contains("name = \"province_tab1_eco_total_resource\" position = { x = 52 y = 37 } maxWidth = 123"), "{pv_out}");
-        assert!(pv_out.contains("name = \"province_tab1_eco_total_industry\" position = { x = 52 y = 77 } maxWidth = 123"), "{pv_out}");
-        assert!(pv_out.contains("name = \"province_tab1_eco8\" position = { x = 177 y = 36 } maxWidth = 154"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco_total_resource\" position = { x = 52 y = 35 } maxWidth = 123"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco_total_industry\" position = { x = 52 y = 76 } maxWidth = 123"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco8\" position = { x = 179 y = 35 } maxWidth = 154"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_mil1\" position = { x = 28 y = 80 } maxWidth = 160"), "{pv_out}");
         assert!(pv_out.contains("name = \"manpower_value\" position = { x = 86 y = 694 } maxWidth = 78"), "{pv_out}");
         assert!(pv_out.contains("name = \"provinceview_tab2_population\"\n\t\t\t\tposition = { x = 552 y = 37 }"), "{pv_out}");
