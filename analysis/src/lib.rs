@@ -167,6 +167,47 @@ impl PeImage {
         None
     }
 
+    /// Lists every static import DLL name in data directory 1 (import table).
+    pub fn import_dlls(&self) -> Vec<String> {
+        let Some((directory, size)) = self.data_directory(1) else { return Vec::new() };
+        if directory == 0 || size < 20 {
+            return Vec::new();
+        }
+        let Some(entries) = self.at(directory, size as usize) else { return Vec::new() };
+        let mut out = Vec::new();
+        for entry in entries.chunks_exact(20) {
+            let Some(name_rva) = checked_u32(entry, 12) else { break };
+            if name_rva == 0 {
+                break;
+            }
+            if let Some(name_bytes) = self.cstr(name_rva) {
+                out.push(String::from_utf8_lossy(name_bytes).into_owned());
+            }
+        }
+        out
+    }
+
+    /// Lists every delay-load import DLL name in data directory 13 (delay
+    /// import descriptor table, RVA-based PE32+ format).
+    pub fn delay_import_dlls(&self) -> Vec<String> {
+        let Some((directory, size)) = self.data_directory(13) else { return Vec::new() };
+        if directory == 0 || size < 32 {
+            return Vec::new();
+        }
+        let Some(entries) = self.at(directory, size as usize) else { return Vec::new() };
+        let mut out = Vec::new();
+        for entry in entries.chunks_exact(32) {
+            let Some(name_rva) = checked_u32(entry, 4) else { break };
+            if name_rva == 0 {
+                break;
+            }
+            if let Some(name_bytes) = self.cstr(name_rva) {
+                out.push(String::from_utf8_lossy(name_bytes).into_owned());
+            }
+        }
+        out
+    }
+
     /// Returns every CodeView RSDS PDB path recorded in the image's debug
     /// directory (data directory 6). Returns an empty vector when the image has
     /// no debug directory or no RSDS records.

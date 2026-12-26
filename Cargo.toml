@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["analysis", "cli", "client", "core/app", "core/base", "core/capabilities", "core/dev", "core/fonts", "core/framework_ui", "core/interface", "core/lua", "core/macros", "core/native", "core/native-sys", "core/remote", "core/render", "core/repairs", "core/session", "core/speed", "core/text", "core/tweaks", "core/world", "crash-dumps", "folders", "loc", "lua", "manifest", "logging", "proxy", "remote", "remote/derive", "steam-ugc", "winres", "xtask"]
+members = ["analysis", "cli", "client", "core/app", "core/base", "core/capabilities", "core/dev", "core/fonts", "core/framework_ui", "core/interface", "core/lua", "core/macros", "core/native", "core/native-sys", "core/remote", "core/render", "core/repairs", "core/script", "core/session", "core/speed", "core/text", "core/tweaks", "core/world", "folders", "loc", "lua", "manifest", "logging", "proxy", "remote", "remote/derive", "steam-ugc", "winres", "xtask"]
 
 [workspace.package]
-version = "1.4.1"
+version = "1.5.2"
 edition = "2021"
 publish = false
 license = "MIT"

@@ -67,7 +67,6 @@ const FILETIME_TO_MODTIME: usize = 0x1a05220;
 
 const VEC_DESTROY: usize = 0x94e60;
 const VEC_CLEAR: usize = 0x215610;
-const VEC_EMPLACE_REALLOC: usize = 0x1f0240;
 
 const LOAD_ENTRY_SETATTR: usize = 0x11bfbe8;
 const LOAD_ENTRY_FALLBACK: usize = 0x11bfbfc;
@@ -99,7 +98,6 @@ type GetLastModTime = unsafe extern "C" fn(*const c_char) -> i64;
 type FileTimeToModTime = unsafe extern "C" fn(*const FILETIME) -> i64;
 type VecDestroyFn = unsafe extern "C" fn(usize);
 type VecClearFn = unsafe extern "C" fn(usize);
-type VecEmplaceReallocFn = unsafe extern "C" fn(usize, usize, *mut u8) -> usize;
 type ParseMetaAndCompatFn = unsafe extern "C" fn(usize, usize, usize, usize) -> u8;
 
 static ORIGINAL_ENUM_SUBDIRS: Function<EnumSubdirsFn> = Function::new();
@@ -108,7 +106,6 @@ static GET_LAST_MOD_TIME_FN: Function<GetLastModTime> = Function::new();
 static FILETIME_TO_MODTIME_FN: Function<FileTimeToModTime> = Function::new();
 static VEC_DESTROY_FN: Function<VecDestroyFn> = Function::new();
 static VEC_CLEAR_FN: Function<VecClearFn> = Function::new();
-static VEC_EMPLACE_REALLOC_FN: Function<VecEmplaceReallocFn> = Function::new();
 static PARSE_META_AND_COMPAT_FN: Function<ParseMetaAndCompatFn> = Function::new();
 
 static USER_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -206,12 +203,6 @@ fn points() -> Vec<Point> {
             .recorded(VEC_DESTROY_FN.slot()),
         Point::keep(VEC_CLEAR, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 71 08 48 8b f9", "std::vector<std::string>::clear")
             .recorded(VEC_CLEAR_FN.slot()),
-        Point::keep(
-            VEC_EMPLACE_REALLOC,
-            "48 89 6c 24 18 56 57 41 57 48 83 ec 20 48 8b 41 08 48 8b ea 48 8b 11",
-            "std::vector<std::string>::_Emplace_reallocate",
-        )
-        .recorded(VEC_EMPLACE_REALLOC_FN.slot()),
     ]
 }
 
@@ -456,21 +447,6 @@ fn scan_directory(virtual_dir: &str, real_dir: &Path) -> Option<ScannedDir> {
     })
 }
 
-unsafe fn push_game_string(vec_ptr: usize, bytes: &[u8]) {
-    let mut tmp = game_string::empty();
-    let tmp_ptr = tmp.as_mut_ptr() as *mut u8;
-    game_string::construct(tmp_ptr, bytes);
-    let end = ((vec_ptr + 8) as *const usize).read();
-    let cap = ((vec_ptr + 16) as *const usize).read();
-    if end < cap {
-        std::ptr::copy_nonoverlapping(tmp_ptr, end as *mut u8, game_string::OBJECT);
-        ((vec_ptr + 8) as *mut usize).write(end + game_string::OBJECT);
-    } else {
-        VEC_EMPLACE_REALLOC_FN.get()(vec_ptr, end, tmp_ptr);
-        game_string::destroy(tmp_ptr);
-    }
-}
-
 unsafe fn read_game_string_vec(vec_ptr: usize) -> Vec<String> {
     let begin = (vec_ptr as *const usize).read();
     let end = ((vec_ptr + 8) as *const usize).read();
@@ -529,7 +505,7 @@ unsafe extern "C" fn enum_subdirs(dir_cstr: *const c_char, out_vec: usize) {
 
         VEC_CLEAR_FN.get()(out_vec);
         for name in &fast_subdirs {
-            push_game_string(out_vec, name.as_bytes());
+            game_string::push_to_vector(out_vec, name.as_bytes());
         }
     });
 }

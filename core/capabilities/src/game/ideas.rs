@@ -27,7 +27,6 @@ const IDEAS: usize = 0x38;
 /// [`IdeaGroup::FREE`].
 mod group {
     pub const KEY: usize = 0x10;
-    pub const IDEAS: usize = 0x30;
     pub const TRIGGER: usize = 0x48;
     pub const CAN_BUY: usize = 0xc0;
     pub const CATEGORY: usize = 0x570;
@@ -66,7 +65,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x2a7eb6usize, "48 63 90 b4 05 00 00 48 8b 81 a0 10 00 00", "idea group taken flag").uses(&[group::INDEX, Country::ENTRY_BYTES]),
         // Whether the country has an idea: the group's ideas by the count
         // bought.
-        Point::keep(0x332723usize, "48 8b 14 24 4c 8b 4a 30", "ideas of a group").uses(&[group::IDEAS]),
+        Point::keep(0x332723usize, "48 8b 14 24 4c 8b 4a 30", "ideas of a group").uses(&[IdeaGroup::IDEAS]),
         // The group's reader: `trigger`, `can_buy_idea` and the category.
         Point::keep(0x851489usize, "45 89 75 5c 4d 8b 45 50", "idea group trigger"),
         Point::keep(0x851580usize, "45 89 b5 d4 00 00 00 49 8d 9d c0 00 00 00", "idea group can buy").uses(&[group::CAN_BUY]),
@@ -107,7 +106,7 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
                 handle,
                 key: game_string::key(m, at + group::KEY)?,
                 category: m.u32(at + group::CATEGORY)?,
-                ideas: containers::pointers(m, at + group::IDEAS, containers::MOST)?,
+                ideas: containers::pointers(m, at + IdeaGroup::IDEAS, containers::MOST)?,
             })
         })
         .filter(|g: &GResult<Group>| g.as_ref().map_or(true, |g| g.key != NONE))
@@ -310,7 +309,7 @@ mod tests {
     /// session.
     fn france(bought: i32, action: impl FnOnce(Session) -> GResult<()>) -> GResult<()> {
         let image = Image::new();
-        let group = |key: &str| Object::new(0x600).string(group::KEY, key).vector(group::IDEAS, &[1, 2]);
+        let group = |key: &str| Object::new(0x600).string(group::KEY, key).vector(IdeaGroup::IDEAS, &[1, 2]);
         let (defensive, trade) = (group("defensive_ideas"), group("trade_ideas"));
         let database = Object::new(GROUPS + 0x10).vector(GROUPS, &[defensive.at() as u64, trade.at() as u64]);
         image.u64(DATABASE, database.at() as u64);

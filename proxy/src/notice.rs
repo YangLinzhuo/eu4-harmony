@@ -1,25 +1,15 @@
 //! Native Windows message box prompts shown by `version.dll` when Harmony's
 //! core DLL is present but fails to load or lacks its bootstrap export.
 //!
-//! Kept self-contained and cold-path only: `user32.dll` is loaded dynamically
-//! from System32 only when a prompt is actually shown, so normal startups and
-//! non-EU4 processes that load `version.dll` never pull `user32.dll` into the
-//! proxy's static import table.
+//! `user32.dll` is linked via `/DELAYLOAD:user32.dll` (see `build.rs`), so
+//! normal startups and non-EU4 hosts never load `user32.dll` while cold-path
+//! dialogs avoid manual `LoadLibraryExW` + `GetProcAddress` API resolution.
 use eu4_harmony_loc::Language;
-use std::{ffi::c_void, path::Path};
+use std::path::Path;
 use windows_sys::Win32::{
-    Foundation::FreeLibrary,
     Globalization::GetUserDefaultUILanguage,
-    System::{
-        LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH},
-        SystemInformation::GetSystemDirectoryW,
-    },
+    UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST},
 };
-
-const MB_OK: u32 = 0x0000_0000;
-const MB_ICONWARNING: u32 = 0x0000_0030;
-const MB_SETFOREGROUND: u32 = 0x0001_0000;
-const MB_TOPMOST: u32 = 0x0004_0000;
 
 /// Win32 error codes that directly indicate Windows or security software
 /// blocked loading the core DLL (`ERROR_ACCESS_DENIED`, `ERROR_VIRUS_INFECTED`,
@@ -47,7 +37,8 @@ pub(crate) fn is_unattended(command_line: &str) -> bool {
 /// Shows a localized warning dialog for `problem` unless the launch is
 /// unattended. When called from the `DllMain` fallback while the Windows
 /// loader lock is still held, defers the dialog to a helper thread so
-/// `LoadLibraryExW`/`MessageBoxW` never run under the loader lock.
+/// delay-loading `user32.dll` and showing `MessageBoxW` never run under the
+/// loader lock.
 pub(crate) fn tell(game_dir: &Path, command_line: &str, problem: CoreProblem<'_>, under_loader_lock: bool) {
     if is_unattended(command_line) {
         return;
@@ -237,28 +228,10 @@ fn missing_bootstrap_message(language: Language, path: &str) -> String {
     }
 }
 
-fn system_user32() -> Vec<u16> {
-    let mut buf = [0u16; 512];
-    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let mut path = buf[..n.min(buf.len())].to_vec();
-    path.extend("\\user32.dll".encode_utf16());
-    path.push(0);
-    path
-}
-
 fn show_message_box(text: &str) {
-    let path = system_user32();
-    let user32 = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if user32.is_null() {
-        return;
-    }
-    if let Some(proc) = unsafe { GetProcAddress(user32, c"MessageBoxW".as_ptr() as *const u8) } {
-        let message_box: unsafe extern "system" fn(*mut c_void, *const u16, *const u16, u32) -> i32 = unsafe { std::mem::transmute(proc) };
-        let text_w: Vec<u16> = text.encode_utf16().chain([0]).collect();
-        let title_w: Vec<u16> = "Harmony\0".encode_utf16().collect();
-        unsafe { message_box(std::ptr::null_mut(), text_w.as_ptr(), title_w.as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) };
-    }
-    unsafe { FreeLibrary(user32) };
+    let text_w: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let title_w: Vec<u16> = "Harmony\0".encode_utf16().collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text_w.as_ptr(), title_w.as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) };
 }
 
 #[cfg(test)]

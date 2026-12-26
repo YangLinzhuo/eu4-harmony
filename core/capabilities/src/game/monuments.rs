@@ -17,11 +17,18 @@ use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::monuments::{args, Buildable, MonumentConstruction, MonumentKind, MonumentOption, WorldMonument};
 use eu4_harmony_remote::{Date, ProvinceId};
 
+/// `CGreatProject` vtable.
+const GREAT_PROJECT_CLASS: usize = 0x1cb4428;
 /// `(project, country, flag, reasons) -> bool`: whether the country may
 /// upgrade the project to its next tier, writing why not into the
 /// `std::string` reasons, as the upgrade command's check asks it (with no
 /// flag and no reasons): its vtable's `+0x60`.
 const CAN_UPGRADE: GameFunction<4> = GameFunction::at(0x7d1560);
+/// `(project, out, country, explanation or null) -> out`: modifier-adjusted
+/// upgrade duration to the next tier, i32 thousandths of days into `out`: its
+/// vtable's `+0x68` (truncated with `/ 1000` to whole days by both tooltip
+/// `0x7d1830` and construction start `0x25eca0`).
+const UPGRADE_TIME: GameFunction<4> = GameFunction::at(0x7d1730);
 /// `(project, out, country, explanation or null)`: what upgrading the
 /// project to its next tier costs the country, i32 thousandths of a ducat
 /// into `out`: its vtable's `+0x70`.
@@ -58,6 +65,10 @@ const CAN_BOOST_MONEY: GameFunction<2> = GameFunction::at(0x25fbf0);
 /// ducat (i32).
 const BOOST_MANPOWER: usize = 0x233da2c;
 const BOOST_MONEY: usize = 0x233da30;
+/// Whole days (stored as i32 thousandths of days, truncated with `/ 1000` by
+/// `0x26b8e0`) removed by one manpower or money boost.
+const BOOST_MANPOWER_DAYS: usize = 0x233e354;
+const BOOST_MONEY_DAYS: usize = 0x233e358;
 /// The tier past which a project is not upgraded.
 const LAST_TIER: u8 = 3;
 const MOST: usize = 10_000;
@@ -67,6 +78,9 @@ const MOST_CONSTRUCTIONS: usize = 64;
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(CAN_UPGRADE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "great project upgrade check"),
+        Point::method(GREAT_PROJECT_CLASS, 0x68, UPGRADE_TIME.rva(), "great project upgrade duration slot"),
+        Point::keep(UPGRADE_TIME, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00 49 8b d9 41 80 fa 03", "great project upgrade duration")
+            .uses(&[GreatProject::TIER]),
         Point::keep(COST, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00", "great project upgrade cost").uses(&[GreatProject::TIER]),
         // The projects in a country: the manager's array, each project's
         // province.
@@ -108,6 +122,10 @@ pub fn points() -> Vec<Point> {
             .uses(&[Construction::BUILDER]),
         Point::keep(0x25fc19usize, "8b 05 11 de 0d 02 4f 8b 0c c8 41 39 81 b0 0b 00 00", "great project money boost define")
             .uses(&[BOOST_MONEY, Country::TREASURY]),
+        Point::keep(0x26bdccusize, "b8 d3 4d 62 10 f7 2d 7d 25 0d 02 c1 fa 06 8b c2 c1 e8 1f 03 d0", "great project manpower boost days define")
+            .uses(&[BOOST_MANPOWER_DAYS]),
+        Point::keep(0x26ba68usize, "b8 d3 4d 62 10 f7 2d e5 28 0d 02 c1 fa 06 8b c2 c1 e8 1f 03 d0", "great project money boost days define")
+            .uses(&[BOOST_MONEY_DAYS]),
         Point::keep(0x272c93usize, "48 8b 90 88 00 00 00", "cancel_great_project builder").uses(&[Construction::BUILDER]),
         Point::keep(0x272ce3usize, "48 8b 9c 19 d8 04 00 00", "great project constructions").uses(&[Province::CONSTRUCTIONS]),
         // The window's cancel button names the construction's project by
@@ -221,15 +239,25 @@ pub fn all(session: WorldSession, args::All { country: target, include_subjects 
     Ok(out)
 }
 
+/// Converts fixed-point thousandths of days into non-negative whole days,
+/// matching the `/ 1000` truncation used by `0x7d1830`, `0x25eca0` and `0x26b8e0`.
+fn whole_days(thousandths: i32) -> u32 {
+    (thousandths / 1000).max(0) as u32
+}
+
 /// What the window offers the acting country for one project: upgrading it.
 fn offered(m: &Memory, ctx: &Ctx, it: &Standing) -> GResult<MonumentOption> {
     let tier = it.project.tier(m)?;
     let kind = kind_of(m, it.definition)?;
     let mut cost = Vec::new();
+    let mut upgrade_days = None;
     if tier < LAST_TIER {
         let mut out = 0i32;
         COST.call(m, [it.project.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), 0])?;
         cost.push(Amount::new(Resource::Ducats, thousandths(out)));
+        let mut days = 0i32;
+        UPGRADE_TIME.call(m, [it.project.addr(), &mut days as *mut i32 as usize, ctx.country.addr(), 0])?;
+        upgrade_days = Some(whole_days(days));
     }
     let (can, reasons) = content::checked(m, |reasons| Ok(CAN_UPGRADE.call(m, [it.project.addr(), ctx.country.addr(), 0, reasons])?))?;
     let choice = if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) };
@@ -240,6 +268,7 @@ fn offered(m: &Memory, ctx: &Ctx, it: &Standing) -> GResult<MonumentOption> {
         province: ProvinceId(it.province),
         owner: tag_named(it.owner),
         tier: tier as u32,
+        upgrade_days,
         choice,
     })
 }
@@ -416,10 +445,16 @@ fn boost_costs(m: &Memory) -> GResult<(Amount, Amount)> {
     Ok((Amount::new(Resource::Manpower, m.i32(m.at(BOOST_MANPOWER))? as f64), Amount::new(Resource::Ducats, thousandths(m.i32(m.at(BOOST_MONEY))?))))
 }
 
+/// Whole days removed by one manpower boost and one ducats boost.
+fn boost_days(m: &Memory) -> GResult<(u32, u32)> {
+    Ok((whole_days(m.i32(m.at(BOOST_MANPOWER_DAYS))?), whole_days(m.i32(m.at(BOOST_MONEY_DAYS))?)))
+}
+
 /// Great projects the acting country is building or upgrading across its own
 /// and direct subjects' provinces, and what the window offers for each.
 pub fn constructions(Session { m, ctx, .. }: Session) -> GResult<Vec<MonumentConstruction>> {
     let (men, money) = boost_costs(m)?;
+    let (boost_manpower_days, boost_ducats_days) = boost_days(m)?;
     building(m, &ctx)?
         .into_iter()
         .map(|b| {
@@ -431,7 +466,9 @@ pub fn constructions(Session { m, ctx, .. }: Session) -> GResult<Vec<MonumentCon
                 end: Date(b.construction.end(m)?),
                 cancel: Choice::can(Vec::new()),
                 boost_manpower: boost_choice(m, CAN_BOOST_MANPOWER, b.construction, men)?,
+                boost_manpower_days,
                 boost_ducats: boost_choice(m, CAN_BOOST_MONEY, b.construction, money)?,
+                boost_ducats_days,
                 monument: b.key,
             })
         })
@@ -529,5 +566,101 @@ mod tests {
         let with_subs = country_and_subjects(sess.m, sess.ctx.player, sess.ctx.country, true).unwrap();
         assert_eq!(with_subs, vec![tur(), byz()]);
         assert!(!with_subs.contains(&wal()));
+    }
+
+    #[test]
+    fn whole_days_truncates_thousandths_and_clamps_negative_values() {
+        assert_eq!(whole_days(3_650_000), 3650);
+        assert_eq!(whole_days(730_999), 730);
+        assert_eq!(whole_days(999), 0);
+        assert_eq!(whole_days(0), 0);
+        assert_eq!(whole_days(-730_000), 0);
+    }
+
+    #[test]
+    fn boost_days_reads_both_defines_in_whole_days() {
+        let image = Image::new();
+        image.i32(BOOST_MANPOWER_DAYS, 730_000).i32(BOOST_MONEY_DAYS, 365_900);
+        assert_eq!(boost_days(image.memory()).unwrap(), (730, 365));
+    }
+
+    #[test]
+    fn offered_reports_modifier_adjusted_upgrade_days_until_max_tier() {
+        extern "C" fn stub_cost(_project: usize, out: *mut i32, _country: usize, _expl: usize) -> usize {
+            unsafe { *out = 1_000_000 };
+            out as usize
+        }
+        extern "C" fn stub_upgrade_time(project: usize, out: *mut i32, country: usize, expl: usize) -> usize {
+            assert_ne!(country, 0, "UPGRADE_TIME must receive the acting country");
+            assert_eq!(expl, 0, "UPGRADE_TIME must pass null explanation");
+            let tier = unsafe { *((project + GreatProject::TIER) as *const u8) };
+            assert!(tier < LAST_TIER, "UPGRADE_TIME must not be called at max tier");
+            unsafe { *out = if tier == 0 { 1_460_500 } else { 2_920_000 } };
+            out as usize
+        }
+        extern "C" fn stub_can_upgrade(project: usize, _country: usize, _flag: usize, _reasons: usize) -> usize {
+            let tier = unsafe { *((project + GreatProject::TIER) as *const u8) };
+            usize::from(tier < LAST_TIER)
+        }
+
+        let image = Image::new();
+        image
+            .localisation()
+            .function(COST.rva(), stub_cost as *const ())
+            .function(UPGRADE_TIME.rva(), stub_upgrade_time as *const ())
+            .function(CAN_UPGRADE.rva(), stub_can_upgrade as *const ());
+
+        let def_obj = Object::new(GreatProjectDef::KIND + 8).u8(GreatProjectDef::KIND, 2);
+        let proj_tier0 = Object::new(GreatProject::SIZE).u8(GreatProject::TIER, 0);
+        let proj_tier1 = Object::new(GreatProject::SIZE).u8(GreatProject::TIER, 1);
+        let proj_tier3 = Object::new(GreatProject::SIZE).u8(GreatProject::TIER, LAST_TIER);
+        let tur_obj = Object::country(tur(), Country::SUBJECTS + 24);
+        let countries = Object::countries(&[&tur_obj]);
+        let sess = session(image.memory(), 0, tur(), tur_obj.at(), countries.at(), Caller::Remote(As::Player));
+
+        let standing0 = Standing {
+            project: GreatProject::from_addr(proj_tier0.at()).unwrap(),
+            definition: GreatProjectDef::from_addr(def_obj.at()).unwrap(),
+            key: "hagia_sophia".into(),
+            province: 151,
+            owner: tur(),
+        };
+        let opt0 = offered(sess.m, &sess.ctx, &standing0).unwrap();
+        assert_eq!(opt0.upgrade_days, Some(1460));
+        assert!(opt0.choice.can);
+        assert_eq!(opt0.choice.cost, vec![Amount::new(Resource::Ducats, 1000.0)]);
+
+        let standing1 = Standing {
+            project: GreatProject::from_addr(proj_tier1.at()).unwrap(),
+            definition: standing0.definition,
+            key: standing0.key.clone(),
+            province: standing0.province,
+            owner: standing0.owner,
+        };
+        let opt1 = offered(sess.m, &sess.ctx, &standing1).unwrap();
+        assert_eq!(opt1.upgrade_days, Some(2920));
+
+        let standing3 = Standing { project: GreatProject::from_addr(proj_tier3.at()).unwrap(), ..standing0 };
+        let opt3 = offered(sess.m, &sess.ctx, &standing3).unwrap();
+        assert_eq!(opt3.upgrade_days, None);
+        assert!(!opt3.choice.can);
+        assert!(opt3.choice.cost.is_empty());
+
+        drop((def_obj, proj_tier0, proj_tier1, proj_tier3, tur_obj, countries, image));
+    }
+
+    #[test]
+    fn legacy_monument_json_without_new_fields_deserializes() {
+        let opt: MonumentOption = serde_json::from_str(
+            r#"{"monument":"hagia_sophia","name":"Hagia Sophia","kind":"monument","province":151,"owner":"TUR","tier":1,"can":true,"reasons":[],"cost":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(opt.upgrade_days, None);
+
+        let con: MonumentConstruction = serde_json::from_str(
+            r#"{"monument":"hagia_sophia","name":"Hagia Sophia","province":151,"owner":"TUR","start":"1444.11.11","end":"1449.11.11","cancel":{"can":true,"reasons":[],"cost":[]},"boost_manpower":{"can":true,"reasons":[],"cost":[]},"boost_ducats":{"can":true,"reasons":[],"cost":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!((con.boost_manpower_days, con.boost_ducats_days), (0, 0));
     }
 }

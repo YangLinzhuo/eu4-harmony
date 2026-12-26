@@ -1,14 +1,69 @@
-//! Configuration, toolchain discovery, and cache layout for persistent Ghidra
-//! projects (`cargo xtask decompile`).
+//! Configuration, toolchain discovery, fingerprint cache, and cache layout for
+//! persistent Ghidra projects (`cargo xtask decompile`).
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const READY_VERSION: u32 = 1;
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Cross-process Windows named mutex guard.
+pub struct NamedMutex(windows_sys::Win32::Foundation::HANDLE);
+
+impl NamedMutex {
+    pub fn lock(name: &str) -> Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
+            System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE},
+        };
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if handle.is_null() {
+            return Err(format!("cannot open Windows mutex {name}: {}", std::io::Error::last_os_error()));
+        }
+        let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
+        if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
+            unsafe { CloseHandle(handle) };
+            return Err(format!("cannot acquire Windows mutex {name}"));
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for NamedMutex {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::ReleaseMutex};
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// Atomically writes `contents` to `path` using a PID+counter unique temporary
+/// sibling file, removing the temporary file if writing or renaming fails.
+pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, contents) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", tmp.display()));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot move {} to {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
 
 /// User-optional settings in `<dev_dir>\ghidra.toml`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,6 +121,24 @@ pub struct ServerInfo {
     pub image_base_hex: String,
     pub program: String,
     pub started_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_hash: Option<String>,
+}
+
+/// Cached SHA-256 fingerprint keyed by canonical binary path, file length, and
+/// modification timestamp so warm queries avoid re-reading and hashing `eu4.exe`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct FileFingerprint {
+    len: u64,
+    modified_secs: u64,
+    modified_nanos: u32,
+    sha256: String,
+}
+
+pub fn bridge_script_hash(source: &str) -> String {
+    let mut hasher = crate::saves::Sha256::new();
+    hasher.update(source.as_bytes());
+    hasher.finish_hex()
 }
 
 pub fn ghidra_root(dev_dir: &Path) -> PathBuf {
@@ -76,12 +149,84 @@ pub fn projects_dir(dev_dir: &Path) -> PathBuf {
     ghidra_root(dev_dir).join("projects")
 }
 
-pub fn scripts_dir(dev_dir: &Path) -> PathBuf {
-    ghidra_root(dev_dir).join("scripts")
+pub fn scripts_dir(dev_dir: &Path, bridge_hash: &str) -> PathBuf {
+    let short = &bridge_hash[..12.min(bridge_hash.len())];
+    ghidra_root(dev_dir).join("scripts").join(short)
 }
 
 pub fn config_path(dev_dir: &Path) -> PathBuf {
     dev_dir.join("ghidra.toml")
+}
+
+fn fingerprints_path(dev_dir: &Path) -> PathBuf {
+    ghidra_root(dev_dir).join("fingerprints.json")
+}
+
+fn fingerprint_key(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().to_ascii_lowercase()
+}
+
+fn file_stamp(path: &Path) -> Result<Option<(u64, u64, u32)>> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    let Some(modified) = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) else {
+        return Ok(None);
+    };
+    Ok(Some((meta.len(), modified.as_secs(), modified.subsec_nanos())))
+}
+
+fn read_fingerprints(path: &Path) -> BTreeMap<String, FileFingerprint> {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn write_fingerprints_locked(path: &Path, map: &BTreeMap<String, FileFingerprint>) {
+    let Ok(json) = serde_json::to_string_pretty(map) else { return };
+    let _ = atomic_write(path, &format!("{json}\n"));
+}
+
+/// Returns the SHA-256 of `module_path`, reusing the cached digest when file
+/// length and modification time match. Bypasses the cache if the filesystem
+/// cannot supply a post-epoch modification timestamp.
+pub fn resolve_cached_sha256(dev_dir: &Path, module_path: &Path) -> Result<String> {
+    let Some((len, modified_secs, modified_nanos)) = file_stamp(module_path)? else {
+        return crate::saves::hash_file(module_path);
+    };
+    let key = fingerprint_key(module_path);
+    let cache_path = fingerprints_path(dev_dir);
+    {
+        let _guard = NamedMutex::lock("Local\\eu4-harmony-dev-ghidra-fingerprints")?;
+        let cache = read_fingerprints(&cache_path);
+        if let Some(entry) = cache.get(&key) {
+            if entry.len == len && entry.modified_secs == modified_secs && entry.modified_nanos == modified_nanos && !entry.sha256.is_empty() {
+                return Ok(entry.sha256.clone());
+            }
+        }
+    }
+
+    let sha256 = crate::saves::hash_file(module_path)?;
+    // Re-stat after hashing so we do not record a stale stamp if the file changed mid-read.
+    if let Ok(Some((after_len, after_secs, after_nanos))) = file_stamp(module_path) {
+        if (after_len, after_secs, after_nanos) == (len, modified_secs, modified_nanos) {
+            if let Ok(_guard) = NamedMutex::lock("Local\\eu4-harmony-dev-ghidra-fingerprints") {
+                let mut cache = read_fingerprints(&cache_path);
+                cache.insert(key, FileFingerprint { len, modified_secs, modified_nanos, sha256: sha256.clone() });
+                write_fingerprints_locked(&cache_path, &cache);
+            }
+        }
+    }
+    Ok(sha256)
+}
+
+/// Records a freshly computed SHA-256 digest for `module_path` in the cache.
+pub fn record_sha256(dev_dir: &Path, module_path: &Path, sha256: &str) {
+    let Ok(Some((len, modified_secs, modified_nanos))) = file_stamp(module_path) else { return };
+    let key = fingerprint_key(module_path);
+    let cache_path = fingerprints_path(dev_dir);
+    if let Ok(_guard) = NamedMutex::lock("Local\\eu4-harmony-dev-ghidra-fingerprints") {
+        let mut cache = read_fingerprints(&cache_path);
+        cache.insert(key, FileFingerprint { len, modified_secs, modified_nanos, sha256: sha256.to_string() });
+        write_fingerprints_locked(&cache_path, &cache);
+    }
 }
 
 pub fn load_ghidra_toml(path: &Path) -> Result<GhidraToml> {
@@ -207,12 +352,12 @@ fn physical_memory_bytes() -> u64 {
     }
 }
 
-pub fn project_layout(dev_dir: &Path, module_name: &str, sha256: &str) -> ProjectLayout {
+pub fn project_layout(dev_dir: &Path, module_name: &str, sha256: &str, bridge_hash: &str) -> ProjectLayout {
     let safe_module: String = module_name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
     let short_hash = &sha256[..16.min(sha256.len())];
     let key = format!("{safe_module}-{short_hash}");
     let root = projects_dir(dev_dir).join(&key);
-    let scripts = scripts_dir(dev_dir);
+    let scripts = scripts_dir(dev_dir, bridge_hash);
     ProjectLayout {
         key,
         module_name: module_name.to_string(),
@@ -290,5 +435,36 @@ mod tests {
         assert_eq!(default_max_mem_for_ram_bytes(2 * gb), "2G");
         assert_eq!(default_max_mem_for_ram_bytes(8 * gb), "4G");
         assert_eq!(default_max_mem_for_ram_bytes(32 * gb), "8G");
+    }
+
+    #[test]
+    fn cached_sha256_reuses_matching_stamp_and_invalidates_on_change() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("eu4h-decompile-fp-{stamp}"));
+        let dev_dir = dir.join("dev");
+        let bin = dir.join("sample.dll");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&bin, b"hello world").unwrap();
+
+        let first = resolve_cached_sha256(&dev_dir, &bin).unwrap();
+        assert_eq!(first, crate::saves::hash_file(&bin).unwrap());
+        let second = resolve_cached_sha256(&dev_dir, &bin).unwrap();
+        assert_eq!(second, first);
+
+        // Changing content length invalidates the cached digest immediately.
+        fs::write(&bin, b"hello world, updated").unwrap();
+        let third = resolve_cached_sha256(&dev_dir, &bin).unwrap();
+        assert_ne!(third, first);
+        assert_eq!(third, crate::saves::hash_file(&bin).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_info_deserializes_legacy_json_without_bridge_hash() {
+        let legacy = r#"{"pid":123,"port":4567,"token":"abc","image_base_hex":"140000000","program":"eu4.exe","started_at_unix":1000}"#;
+        let parsed: ServerInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.pid, 123);
+        assert_eq!(parsed.bridge_hash, None);
     }
 }

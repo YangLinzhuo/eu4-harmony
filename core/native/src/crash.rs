@@ -14,20 +14,17 @@ use crate::memory::Memory;
 use crate::points::Point;
 use eu4_harmony_core_base::stack::Context;
 use std::time::Duration;
-use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, CONTEXT, SEM_NOGPFAULTERRORBOX};
+use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
 
-pub fn register_windows_dumps() {
+pub fn maintain_windows_dumps() {
     let pruned = eu4_harmony_folders::prune_harmony_dumps();
     if pruned > 0 {
         log!("Windows crash minidumps: pruned {pruned} old dump(s)");
     }
-    let ready = eu4_harmony_core_base::paths::core_dir().and_then(|core| eu4_harmony_folders::windows_crash_callback::register(&core));
-    match ready {
-        Ok(()) if unsafe { GetErrorMode() } & SEM_NOGPFAULTERRORBOX != 0 => {
-            log!("Windows crash minidumps: registered, but this process's error mode suppresses Windows Error Reporting");
-        }
-        Ok(()) => log!("Windows crash minidumps: registered for this run"),
-        Err(e) => log!("cannot register Windows crash minidumps: {e}"),
+    match eu4_harmony_folders::windows_crash_callback::forget_all_legacy() {
+        Ok(0) => {}
+        Ok(n) => log!("Windows crash minidumps: removed {n} legacy WER helper registration(s)"),
+        Err(e) => log!("Windows crash minidumps: could not clean up legacy WER registrations: {e}"),
     }
 }
 

@@ -109,3 +109,13 @@ Made by the push (`0xb54c42`–`0xb54c99`, appended to the downstream node's `+0
 - Merchants on their way (`MERCHANT_TRAVELLING_TO_NODE`, the country's merchant list): where a country keeps its merchants and their arrival dates was not looked at. `has_trader` is set only for one that has arrived (_inferred_).
 - The trade_share trigger (token `0x2f74`) and the node list window (`trade_node_list_window`) were not read; the node fields above come from the save writer, the triggers, the daily push `0xb54670` and the trade node view `0x13d1d90`.
 - Other `type` values than 0 and 1; none is written by the code read.
+
+## Main trade port and merchants
+
+The trade port setter `0x305290` writes the new province number at country +0x14d0 (`0x3052bf`). Initial capital assignment can enter the same setter. A move requires two distinct positive province numbers.
+
+Merchant assignment at `0x25c780` links the merchant's mission at +0x10 to a trade task. Return at `0x25ba70` sets phase +0x98 to 2. The arrival update can also request a return if the assignment is no longer valid. At `0xb5e290` the country's entry in the trade node changes its merchant flag at +0xae. Only a transition from absent to present identifies arrival.
+
+Trade policy selection calls `0xb5db70` at `0xc267c`. Merchant arrival uses the same setter to initialize the default. Only a policy change through the selection call represents a choice. The current policy pointer is at +0xb0 of the entry.
+
+A blockade refresh at `0xa1c550` can clear and restore a flag within one call. Compare adjacent ports before and after the sea zone update.

@@ -29,14 +29,15 @@ group! {
 
     /// The built great projects in the acting country's provinces (and, when
     /// `include_subjects` is true, its direct subjects' provinces), in the
-    /// order the game keeps them: where each stands, its owner, its tier, and
-    /// what upgrading it offers the acting country now (whether it can, the
-    /// game's reasons why not and its cost in ducats).
+    /// order the game keeps them: where each stands, its owner, its tier, the
+    /// modifier-adjusted upgrade duration in whole days for the next tier (null
+    /// at max tier), and what upgrading it offers the acting country now
+    /// (whether it can, the game's reasons why not and its cost in ducats).
     country List "list" {
         /// Include great projects in the acting country's direct subjects'
         /// provinces (false when omitted).
         include_subjects: Option<bool>,
-    } -> Vec<MonumentOption>, "the monuments: monument (its content key), name, kind (monument or canal), province, owner, tier, can, reasons, cost";
+    } -> Vec<MonumentOption>, "the monuments: monument (its content key), name, kind (monument or canal), province, owner, tier, upgrade_days (whole days to next tier; null at max tier), can, reasons, cost";
 
     /// Starts upgrading a monument in one of the acting country's or its
     /// direct subjects' provinces to its next tier, as the monuments window's
@@ -98,8 +99,8 @@ group! {
     /// each with its province, owner, the day it ends, and what the window's
     /// buttons offer for it: canceling it, and bringing it forward with
     /// manpower or with ducats, each with whether the acting country can, why
-    /// not and its cost.
-    country Constructions "constructions" {} -> Vec<MonumentConstruction>, "the constructions: monument, name, province, owner, start, end, cancel, boost_manpower, boost_ducats";
+    /// not, its cost, and how many whole days one boost removes.
+    country Constructions "constructions" {} -> Vec<MonumentConstruction>, "the constructions: monument, name, province, owner, start, end, cancel, boost_manpower, boost_manpower_days, boost_ducats, boost_ducats_days";
 
     /// Cancels a great project's construction built by the acting country (in
     /// its own or a direct subject's province), as the window's cancel button
@@ -174,8 +175,18 @@ pub struct MonumentConstruction {
     /// Bringing it forward with manpower: the cost is the manpower, as
     /// `country.get` counts it.
     pub boost_manpower: Choice,
+    /// Whole days removed by one manpower boost (the
+    /// `GREAT_PROJECT_MANPOWER_CONSTRUCTION_BOOST_AMOUNT_IN_DAYS` define,
+    /// truncated to whole days).
+    #[serde(default)]
+    pub boost_manpower_days: u32,
     /// Bringing it forward with ducats.
     pub boost_ducats: Choice,
+    /// Whole days removed by one ducats boost (the
+    /// `GREAT_PROJECT_MONEY_CONSTRUCTION_BOOST_AMOUNT_IN_DAYS` define,
+    /// truncated to whole days).
+    #[serde(default)]
+    pub boost_ducats_days: u32,
 }
 
 /// A great project in the acting country's or a direct subject's province.
@@ -193,6 +204,11 @@ pub struct MonumentOption {
     pub owner: CountryTag,
     /// Its tier, from 0 to 3.
     pub tier: u32,
+    /// Modifier-adjusted upgrade duration in whole days for the next tier,
+    /// matching the game's upgrade tooltip and construction start; null at max
+    /// tier.
+    #[serde(default)]
+    pub upgrade_days: Option<u32>,
     /// Whether the acting country can upgrade it now, why not, and what it
     /// costs.
     #[serde(flatten)]

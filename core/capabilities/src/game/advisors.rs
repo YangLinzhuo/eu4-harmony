@@ -18,7 +18,7 @@ use eu4_harmony_remote::{
 /// The country's advisors, one pointer for each kind of monarch power, by
 /// its index; a seat with none holds the game's empty advisor, whose
 /// [`REAL`] method answers no.
-const SEATS: usize = 0x14e0;
+const SEATS: usize = eu4_harmony_core_world::Country::ADVISOR_SEATS;
 /// The world's advisor pools, an array of pointers by the country's tag
 /// index; a pool's list of the advisors offered, from [`POOL_FIRST`], is of
 /// nodes holding the advisor (filled in as found) and its ID at
@@ -39,7 +39,7 @@ mod advisor {
     pub const DISCOUNT: usize = 0x2c0;
     pub const CULTURE: usize = 0x2c8;
     pub const RELIGION: usize = 0x2d0;
-    pub const REAL: usize = 0x50;
+    pub const REAL: usize = eu4_harmony_core_world::Country::ADVISOR_REAL;
     /// The type every advisor's ID has.
     pub const ID_TYPE: u32 = 51;
 }

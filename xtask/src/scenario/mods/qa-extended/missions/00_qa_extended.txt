@@ -1,0 +1,20 @@
+qa_ottoman_series = {
+    slot = 6
+    generic = no
+    ai = no
+    potential = { tag = TUR }
+    qa_reward = {
+        icon = mission_arabian_ports
+        position = 1
+        required_missions = { }
+        trigger = { always = yes }
+        effect = { change_variable = { which = qa_reward_runs value = 1 } }
+    }
+    qa_script = {
+        icon = mission_arabian_ports
+        position = 2
+        required_missions = { qa_reward }
+        trigger = { always = no }
+        effect = { change_variable = { which = qa_reward_runs value = 1 } }
+    }
+}

@@ -1,0 +1,190 @@
+# Verified game data layouts, globals, and function signatures for `cargo xtask decompile`.
+#
+# Applied in memory only (never written back to the cached Ghidra project).
+# Keep only verified fields documented under `docs/game/`, using short domain names.
+# `cargo test -p xtask` validates every type reference, offset/overlap, C identifier, and RVA.
+
+[typedefs]
+Date = "i32"
+
+[enums.AdjacencyKind]
+size = 4
+values = { LAND = 0, STRAIT = 1, RIVER = 2, IMPASSABLE = 3, CANAL = 4 }
+
+[structs.StdString]
+size = 0x20
+fields = [
+  { offset = 0x00, name = "buf_or_ptr", type = "u8[16]", comment = "inline SSO buffer when capacity < 16, else char* heap pointer" },
+  { offset = 0x10, name = "len", type = "usize" },
+  { offset = 0x18, name = "capacity", type = "usize" },
+]
+
+[structs.RawVec]
+size = 0x18
+fields = [
+  { offset = 0x00, name = "begin", type = "void*" },
+  { offset = 0x08, name = "end", type = "void*" },
+  { offset = 0x10, name = "cap_end", type = "void*" },
+]
+
+[structs.ListNode]
+size = 0x20
+fields = [
+  { offset = 0x00, name = "item", type = "void*" },
+  { offset = 0x08, name = "prev", type = "ListNode*" },
+  { offset = 0x10, name = "next", type = "ListNode*" },
+  { offset = 0x18, name = "removed", type = "u8" },
+]
+
+[structs.List]
+size = 0x18
+fields = [
+  { offset = 0x00, name = "head", type = "ListNode*" },
+  { offset = 0x08, name = "tail", type = "ListNode*" },
+  { offset = 0x10, name = "count", type = "i32" },
+  { offset = 0x14, name = "changing", type = "u8" },
+]
+
+[structs.Tag]
+size = 0x08
+fields = [
+  { offset = 0x00, name = "letters", type = "char[4]" },
+  { offset = 0x04, name = "index", type = "i16" },
+  { offset = 0x06, name = "kind", type = "u8" },
+  { offset = 0x07, name = "valid", type = "u8" },
+]
+
+[structs.Battle]
+fields = []
+
+[structs.Siege]
+fields = []
+
+[structs.RebelFaction]
+fields = []
+
+[structs.UnitTask]
+fields = []
+
+[structs.Terrain]
+fields = [
+  { offset = 0x118, name = "key", type = "StdString" },
+]
+
+[structs.Culture]
+fields = [
+  { offset = 0x10, name = "token", type = "u32" },
+  { offset = 0x90, name = "index", type = "i32" },
+]
+
+[structs.Religion]
+fields = [
+  { offset = 0x70, name = "index", type = "i32" },
+  { offset = 0xd0, name = "token", type = "u32" },
+  { offset = 0x578, name = "papacy", type = "void*" },
+]
+
+[structs.TradeGood]
+fields = [
+  { offset = 0x10, name = "token", type = "u32" },
+]
+
+[structs.Adjacency]
+size = 0x24
+fields = [
+  { offset = 0x00, name = "to", type = "i32" },
+  { offset = 0x04, name = "from", type = "i32" },
+  { offset = 0x08, name = "through", type = "i32" },
+  { offset = 0x1c, name = "kind", type = "AdjacencyKind" },
+]
+
+[structs.ProvinceGeometry]
+fields = [
+  { offset = 0x10, name = "name", type = "StdString" },
+  { offset = 0x30, name = "terrain", type = "Terrain*" },
+  { offset = 0x150, name = "id", type = "i32" },
+  { offset = 0x168, name = "adjacent", type = "RawVec" },
+  { offset = 0x228, name = "land_lake_flags", type = "u8", comment = "0x08 land, 0x10 lake" },
+  { offset = 0x229, name = "climate_flags", type = "u8", comment = "0x08 impassable" },
+]
+
+[structs.Province]
+size = 0x2e10
+fields = [
+  { offset = 0x00, name = "vtable", type = "void*" },
+  { offset = 0x28, name = "geometry", type = "ProvinceGeometry*" },
+  { offset = 0xe8, name = "trade_node", type = "void*" },
+  { offset = 0x350, name = "units", type = "List" },
+  { offset = 0x3b0, name = "buildings", type = "RawVec" },
+  { offset = 0x3e0, name = "base_manpower", type = "i32" },
+  { offset = 0x3e4, name = "base_tax", type = "i32" },
+  { offset = 0x3e8, name = "base_production", type = "i32" },
+  { offset = 0x408, name = "unrest", type = "i32" },
+  { offset = 0x428, name = "local_autonomy", type = "i32" },
+  { offset = 0x42c, name = "devastation", type = "i32" },
+  { offset = 0x440, name = "culture", type = "Culture*" },
+  { offset = 0x448, name = "religion", type = "Religion*" },
+  { offset = 0x458, name = "trade_good", type = "TradeGood*" },
+  { offset = 0x468, name = "owner", type = "Tag" },
+  { offset = 0x470, name = "controller", type = "Tag" },
+  { offset = 0x8f4, name = "mothball_status", type = "u8" },
+  { offset = 0x958, name = "flags_lo", type = "u8", comment = "0x02 fog, 0x04 trade_company, 0x10 is_city, 0x20 hre" },
+  { offset = 0x959, name = "flags_hi", type = "u8", comment = "0x10 terra_incognita, 0x20 fog" },
+  { offset = 0x2ddc, name = "mothballed_fort_level", type = "i32" },
+  { offset = 0x2de0, name = "fort_level", type = "i32" },
+  { offset = 0x2df0, name = "min_autonomy", type = "i32" },
+  { offset = 0x2df4, name = "max_autonomy", type = "i32" },
+]
+
+[structs.Unit]
+fields = [
+  { offset = 0x00, name = "vtable", type = "void*" },
+  { offset = 0x10, name = "id_vtable", type = "void*" },
+  { offset = 0x20, name = "id", type = "u64" },
+  { offset = 0x28, name = "id_registered", type = "u8" },
+  { offset = 0x30, name = "regiments", type = "RawVec" },
+  { offset = 0xc0, name = "battle", type = "Battle*" },
+  { offset = 0xc8, name = "siege", type = "Siege*" },
+  { offset = 0xd0, name = "owner", type = "Tag" },
+  { offset = 0xe8, name = "location", type = "Province*" },
+  { offset = 0xf0, name = "prev_location", type = "Province*" },
+  { offset = 0xf8, name = "return_location", type = "Province*" },
+  { offset = 0x188, name = "rebel_faction", type = "RebelFaction*" },
+  { offset = 0x1f8, name = "task", type = "UnitTask*" },
+  { offset = 0x202, name = "movement_locked", type = "u8" },
+  { offset = 0x203, name = "retreating_a", type = "u8" },
+  { offset = 0x204, name = "retreating_b", type = "u8" },
+  { offset = 0x207, name = "exiled", type = "u8" },
+  { offset = 0x220, name = "hired_by", type = "Tag" },
+]
+
+[structs.Country]
+fields = [
+  { offset = 0x00, name = "vtable", type = "void*" },
+  { offset = 0xbb0, name = "treasury", type = "i32" },
+  { offset = 0xd48, name = "unit_types", type = "void*[7]" },
+  { offset = 0x14b0, name = "capital", type = "Province*" },
+  { offset = 0x1548, name = "hostility_records", type = "void*" },
+  { offset = 0x1554, name = "hostility_count", type = "i32" },
+  { offset = 0x18f0, name = "overlord", type = "Tag" },
+]
+
+[structs.World]
+fields = [
+  { offset = 0x1ca8, name = "provinces", type = "Province*", comment = "contiguous array of 0x2e10-byte Province structs" },
+  { offset = 0x1dd0, name = "date", type = "Date" },
+  { offset = 0x1e10, name = "in_day", type = "u8" },
+  { offset = 0x1e60, name = "player_tag", type = "Tag", comment = "kind == 7 switches to in_view_tag" },
+  { offset = 0x1e68, name = "in_view_tag", type = "Tag" },
+]
+
+[globals]
+"0x233fe78" = { name = "g_world", type = "World*" }
+"0x233fed8" = { name = "g_map", type = "void*" }
+"0x233d8a4" = { name = "g_rebel_country_index", type = "i32" }
+
+[functions]
+"0x1a2280" = { name = "unit_have_access", sig = "bool(Unit* unit, Province* province, u8 flag3, u8 flag4, u8 flag5, Tag tag, void* tooltip, u8 flag8, void* cache)" }
+"0x1a8d20" = { name = "unit_military_tag", sig = "Tag*(Unit* unit, Tag* out)" }
+"0xd54a60" = { name = "unit_is_hostile", sig = "bool(Unit* unit, Unit* other)" }
+"0x96f650" = { name = "strait_is_blockaded", sig = "bool(Tag tag, Adjacency* adjacency)" }

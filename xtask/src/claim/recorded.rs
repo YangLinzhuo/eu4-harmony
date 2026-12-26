@@ -228,6 +228,7 @@ pub(crate) fn held(owner: &str) -> Claim {
         runner: Some(ME),
         follower: None,
         releasing: None,
+        exclusive: None,
     }
 }
 
@@ -237,5 +238,5 @@ pub(crate) fn game_dir() -> &'static Path {
 
 /// The record with `claims` and no queue.
 pub(crate) fn state(claims: Vec<Claim>) -> State {
-    State { claims }
+    State { claims, exclusive: Vec::new() }
 }

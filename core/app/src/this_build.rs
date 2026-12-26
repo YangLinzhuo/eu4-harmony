@@ -17,6 +17,7 @@ fn framework() -> Vec<Point> {
     all.extend(eu4_harmony_core_native::game_heap::points());
     all.extend(eu4_harmony_core_native::crash::points());
     all.extend(eu4_harmony_core_world::points());
+    all.extend(eu4_harmony_core_script::points());
     all.extend(eu4_harmony_core_capabilities::points());
     all.extend(eu4_harmony_core_interface::points());
     all.extend(eu4_harmony_core_session::points());

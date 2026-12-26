@@ -1,0 +1,16 @@
+# A declaration increments one counter on each side. Joining an existing
+# war should not increment either counter.
+on_war_declared = {
+    change_variable = { which = qa_wars_declared value = 1 }
+    FROM = {
+        change_variable = { which = qa_wars_received value = 1 }
+    }
+    if = {
+        limit = { is_at_war = yes FROM = { is_at_war = yes } }
+        set_country_flag = qa_war_already_started
+    }
+    if = {
+        limit = { has_country_flag = qa_nested_join }
+        WAL = { join_all_offensive_wars_of = ROOT }
+    }
+}

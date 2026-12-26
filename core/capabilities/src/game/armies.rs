@@ -222,6 +222,19 @@ pub fn find_route(Session { m, ctx, caller, .. }: Session, args::RouteTo { army:
     with_state(|s| s.orders.find_route(m, &ctx, &mut s.geography, army, goal, caller))
 }
 
+pub fn travel_time(Session { m, ctx, caller, .. }: Session, args::TravelTime { army: ArmyId(id), province: ProvinceId(goal) }: args::TravelTime) -> GResult<remote::MarchEstimate> {
+    let unit = army::own_land(m, &ctx, id)?;
+    if unit.fleet(m)?.is_some() {
+        return super::fail(super::Status::Unavailable, "travel time requires an army on land");
+    }
+    with_state(|state| {
+        let route = state.orders.find_route(m, &ctx, &mut state.geography, unit, goal, caller)?;
+        let days = orders::march_days(m, &ctx, &mut state.geography, unit, &route)?;
+        let arrival_date = eu4_harmony_remote::Date(ctx.date).days_later(days).ok_or_else(|| "arrival date out of range".to_string())?;
+        Ok(remote::MarchEstimate { days, arrival_date, route: route.into_iter().map(ProvinceId).collect() })
+    })
+}
+
 /// Orders an own army or fleet along the game's route to `goal`. Done means
 /// the route is installed, not that the army has arrived. An extension's
 /// order is [`Status::NotReady`] while the game is paused; remote control's
@@ -278,6 +291,7 @@ crate::catalogue::bind! {
     Regiments => regiments;
     At => in_province;
     RouteTo => find_route;
+    TravelTime => travel_time;
     CanStep => can_step;
     CanAttack => can_attack_seen;
     Move => move_to;
@@ -670,6 +684,32 @@ mod tests {
     }
 
     #[test]
+    fn travel_time_is_zero_at_home_and_only_for_own_land_armies() {
+        extern "C" fn same_province(_: usize, _: usize, origin: usize, goal: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
+            usize::from(origin == goal)
+        }
+        let some = units(2, false);
+        some._image.function(orders::ROUTE_QUERY.rva(), same_province as *const ());
+        let estimate = |id| travel_time(some.session, args::TravelTime { army: ArmyId(id), province: ProvinceId(1) });
+        assert_eq!(estimate(11).unwrap(), remote::MarchEstimate { days: 0, arrival_date: eu4_harmony_remote::Date(some.session.ctx.date), route: vec![] });
+        assert!(estimate(12).is_err());
+        assert!(estimate(21).is_err());
+    }
+
+    #[test]
+    fn march_through_a_sea_zone_is_unavailable() {
+        use eu4_harmony_core_native::objects::ProvinceGeometry;
+        let some = units(2, false);
+        let memory = some.session.m;
+        let geometry = memory.ptr(some._provinces.province(2) + Province::GEOMETRY).unwrap();
+        memory.write(geometry + ProvinceGeometry::TERRAIN, &[0]).unwrap();
+        let ctx = some.session.ctx;
+        let unit = army::own_land(memory, &ctx, 11).unwrap();
+        let result = with_state(|state| orders::march_days(memory, &ctx, &mut state.geography, unit, &[2, 1]));
+        assert_eq!(refused(result.map(drop)), (Status::Unavailable, "travel time requires an overland route".into()));
+    }
+
+    #[test]
     fn movement_locked_army_refuses_stop_and_routes_after_locked_first_step() {
         let some = units(2, false);
         let m = some.session.m;
@@ -713,6 +753,9 @@ mod tests {
             let read_route = unsafe { *((opts + RouteOptions::READ_ROUTE) as *const u8) };
             LAST_QUERY.with(|c| c.set((origin, goal, read_route)));
             let goal_id = NEXT_GOAL_ID.with(Cell::get) as u64;
+            if goal_id == 0 {
+                return 0;
+            }
             let node = Box::into_raw(Box::new([goal_id, 0, 0, 0])) as usize;
             unsafe {
                 *(out_list as *mut usize) = node;
@@ -733,10 +776,51 @@ mod tests {
         assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(2), some._provinces.province(1), 1));
         assert_ne!(FREED_NODE.with(Cell::get), 0);
 
+        extern "C" fn remaining(_: usize, output: *mut i32, _: usize) -> usize {
+            unsafe { *output = 1250 };
+            output as usize
+        }
+        extern "C" fn full(_: usize, output: *mut i32, destination: usize, origin: usize) -> usize {
+            LAST_QUERY.with(|query| query.set((origin, destination, 0)));
+            unsafe { *output = 2500 };
+            output as usize
+        }
+        some._image.function(orders::FIRST_LEG.rva(), remaining as *const ());
+        some._image.function(orders::NEXT_LEG.rva(), full as *const ());
+        let estimate = travel_time(some.session, args::TravelTime { army: ArmyId(11), province: ProvinceId(1) }).unwrap();
+        assert_eq!(estimate.route, [ProvinceId(2), ProvinceId(1)]);
+        assert_eq!(estimate.days, 4);
+        assert_eq!(estimate.arrival_date, eu4_harmony_remote::Date(some.session.ctx.date).days_later(4).unwrap());
+        assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(2), some._provinces.province(1), 0));
+
+        let march = |goal| travel_time(some.session, args::TravelTime { army: ArmyId(11), province: ProvinceId(goal) });
+        NEXT_GOAL_ID.set(0);
+        assert_eq!(refused(march(1).map(drop)), (Status::NotFound, "no route to 1".into()));
+
+        extern "C" fn nearly_there(_: usize, output: *mut i32, _: usize) -> usize {
+            unsafe { *output = 0 };
+            output as usize
+        }
+        extern "C" fn stopped(_: usize, output: *mut i32, _: usize, _: usize) -> usize {
+            unsafe { *output = -1 };
+            output as usize
+        }
+        some._image.function(orders::FIRST_LEG.rva(), nearly_there as *const ());
+        assert_eq!(march(2).unwrap().days, 1);
+        assert_eq!(LAST_QUERY.get(), (some._provinces.province(1), some._provinces.province(2), 0));
+        NEXT_GOAL_ID.set(1);
+        assert_eq!(march(1).unwrap().days, 3);
+        assert_eq!(LAST_QUERY.get(), (some._provinces.province(2), some._provinces.province(1), 0));
+        some._image.function(orders::NEXT_LEG.rva(), stopped as *const ());
+        assert_eq!(refused(march(2).map(drop)), (Status::Unavailable, "march duration unavailable".into()));
+        some._image.function(orders::FIRST_LEG.rva(), remaining as *const ());
+        assert_eq!(refused(march(1).map(drop)), (Status::Unavailable, "march duration unavailable".into()));
+
         // Stationary fleet carrying a locked army is not treated as movement-locked for fleet route continuation.
         let fleet_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 12).unwrap().1);
         let aboard_node = Object::new(list::NODE_SIZE).u64(list::ITEM, army_addr as u64);
         m.write(army_addr + Unit::FLEET, &(fleet_addr as u64).to_le_bytes()).unwrap();
+        assert_eq!(refused(march(2).map(drop)), (Status::Unavailable, "travel time requires an army on land".into()));
         m.write(fleet_addr + Unit::ABOARD + list::HEAD, &(aboard_node.at() as u64).to_le_bytes()).unwrap();
         m.write(fleet_addr + Unit::ABOARD + list::COUNT, &1i32.to_le_bytes()).unwrap();
         let shown_fleet = get(some.session, args::Get { army: ArmyId(12) }).unwrap();

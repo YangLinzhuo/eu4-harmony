@@ -366,6 +366,21 @@ impl InputPacingPolicy {
         now < self.next_l1
     }
 
+    /// Whether a best-effort hover-only mid-day L2 frame (`WM_MOUSEMOVE`
+    /// without buttons) should defer GPU presentation to the next scheduled
+    /// L1/full frame because `next_l1` has not been reached yet.
+    ///
+    /// Unlike [`Self::should_skip_full_draw`], this applies even under
+    /// `Display` + hardware VSync so periodic ~30 Hz hover refreshes never
+    /// double-present inside a single VSync interval and stall camera motion
+    /// for a full display refresh period.
+    pub(super) fn should_skip_hover_l2_draw(&self, chosen: u32, now: Instant, screenshot_active: bool) -> bool {
+        if screenshot_active || chosen == UNLIMITED {
+            return false;
+        }
+        now < self.next_l1
+    }
+
     /// Plans a software deadline wait after a normal main-thread application
     /// frame when simulation is idle (main menu, paused, between Speed 1–4
     /// days, or simulation on the main thread). Returns `Some(until)` when the
@@ -644,6 +659,24 @@ mod tests {
         assert!(!policy.should_skip_full_draw(0, mid_interval, true, false, || 144));
         assert!(!policy.should_skip_full_draw(UNLIMITED, mid_interval, false, false, || 144));
         assert!(!policy.should_skip_full_draw(60, t1 + interval_60, false, false, || 144));
+
+        // Hover-only L2 defers redundant GPU presentation before `next_l1` even
+        // under `Display` (0) + VSync, while still presenting immediately for
+        // Unlimited, active screenshots, or once `next_l1` is reached.
+        let _ = policy.note_presented(0, t1, t1 + Duration::from_millis(1), false, || 120);
+        let interval_120 = Duration::from_secs_f64(1.0 / 120.0);
+        assert!(policy.should_skip_hover_l2_draw(0, t1 + Duration::from_millis(3), false));
+        assert!(policy.should_skip_hover_l2_draw(60, t1 + Duration::from_millis(3), false));
+        assert!(policy.should_skip_hover_l2_draw(240, t1 + Duration::from_millis(3), false));
+        assert!(!policy.should_skip_hover_l2_draw(0, t1 + Duration::from_millis(3), true));
+        assert!(!policy.should_skip_hover_l2_draw(UNLIMITED, t1 + Duration::from_millis(3), false));
+        assert!(!policy.should_skip_hover_l2_draw(0, t1 + interval_120, false));
+        assert!(!policy.should_skip_hover_l2_draw(0, t1 + interval_120 + Duration::from_millis(1), false));
+        // After `plan_idle_frame_wait` re-anchors `next_l1 = now` under Display + VSync,
+        // hover L2 is no longer before `next_l1`.
+        let reanchor = t1 + Duration::from_millis(4);
+        assert_eq!(policy.plan_idle_frame_wait(0, reanchor, true, None, || 120), None);
+        assert!(!policy.should_skip_hover_l2_draw(0, reanchor, false));
     }
 
     #[test]

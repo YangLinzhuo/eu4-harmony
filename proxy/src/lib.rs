@@ -45,17 +45,18 @@ use windows_sys::Win32::{
         LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH},
         Memory::{VirtualProtect, PAGE_READWRITE},
         SystemInformation::GetSystemDirectoryW,
-        SystemServices::DLL_PROCESS_ATTACH,
         Threading::{GetCurrentProcess, TerminateProcess},
     },
 };
 
+mod exports;
 mod notice;
 
-include!(concat!(env!("OUT_DIR"), "/stubs.rs"));
+include!(concat!(env!("OUT_DIR"), "/export_table.rs"));
 
 /// Resolved addresses of the real version.dll exports, indexed like
-/// `EXPORT_NAMES`. Read by the assembly stubs; zero means "not resolved yet".
+/// `EXPORT_NAMES`. Zero means "not resolved yet"; `usize::MAX` means
+/// "lookup failed".
 static TABLE: [AtomicUsize; EXPORT_COUNT] = [const { AtomicUsize::new(0) }; EXPORT_COUNT];
 /// HMODULE of the DLL we forward to.
 static FORWARD: AtomicUsize = AtomicUsize::new(0);
@@ -92,12 +93,12 @@ fn forward_module() -> HMODULE {
     }
 }
 
-/// Called by a stub whose table slot is still empty. Returns the address to jump to.
-extern "C" fn resolve(index: u32) -> usize {
-    let index = index as usize;
+/// Resolves and caches the real `System32\version.dll` function address for
+/// export `index`. Returns `0` if the export cannot be resolved.
+pub(crate) fn resolve(index: usize) -> usize {
     let cached = TABLE[index].load(Ordering::Acquire);
     if cached != 0 {
-        return cached;
+        return if cached == usize::MAX { 0 } else { cached };
     }
     let module = forward_module();
     let name = EXPORT_NAMES[index];
@@ -110,19 +111,13 @@ extern "C" fn resolve(index: u32) -> usize {
         let name = format!("{name}\0");
         unsafe { GetProcAddress(module, name.as_ptr()) }.map_or(0, |f| f as usize)
     };
-    let address = if address == 0 {
+    if address == 0 {
         report(&format!("export {name} not found in forward target"));
-        missing_export as *const () as usize
+        TABLE[index].store(usize::MAX, Ordering::Release);
     } else {
-        address
-    };
-    TABLE[index].store(address, Ordering::Release);
+        TABLE[index].store(address, Ordering::Release);
+    }
     address
-}
-
-/// Stand-in for an export the forward target lacks: returns 0 (FALSE / NULL).
-extern "C" fn missing_export() -> usize {
-    0
 }
 
 /// What the proxy offers the core besides loading it, which a core reads
@@ -348,6 +343,9 @@ fn load_core(under_loader_lock: bool) {
         report(&format!("failed to load {}: error {error}", core_path.display()));
         if named.is_some() {
             report("ending the game: the core -harmony_core names did not load");
+            // Use TerminateProcess rather than ExitProcess/std::process::exit:
+            // this path can run under the Windows loader lock (fallback) or
+            // mid-CRT initialization where LdrShutdownProcess risks deadlocking.
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
             return;
         }
@@ -410,16 +408,27 @@ fn switch(line: &str, name: &str) -> Option<String> {
     eu4_harmony_folders::switch_value(line, &format!("-{name}")).filter(|v| !v.is_empty())
 }
 
-#[no_mangle]
-pub extern "system" fn DllMain(instance: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
-    if reason == DLL_PROCESS_ATTACH {
-        // Never let a panic unwind into the loader.
-        if let Err(payload) = std::panic::catch_unwind(|| attach(instance)) {
-            report_panic("DllMain", payload);
-        }
-    }
-    1
+extern "C" {
+    fn eu4h_register_attach(callback: extern "C" fn(HMODULE));
 }
+
+extern "C" fn dll_attach(instance: HMODULE) {
+    // Never let a panic unwind into the loader.
+    if let Err(payload) = std::panic::catch_unwind(|| attach(instance)) {
+        report_panic("DllMain", payload);
+    }
+}
+
+// Register `dll_attach` during MSVC CRT static initialization (.CRT$XCU),
+// which runs right before `_DllMainCRTStartup` calls `src/dllmain.c`'s DllMain.
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static REGISTER_ATTACH: extern "C" fn() = {
+    extern "C" fn init() {
+        unsafe { eu4h_register_attach(dll_attach) };
+    }
+    init
+};
 
 #[cfg(test)]
 mod tests {
@@ -533,9 +542,10 @@ mod tests {
         assert_eq!(fixed[9], 0x0000_0002); // dwFileType == VFT_DLL
 
         assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductName"), "Harmony");
-        assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductVersion"), env!("CARGO_PKG_VERSION"));
-        assert_eq!(read_string(r"\StringFileInfo\040904B0\FileVersion"), env!("CARGO_PKG_VERSION"));
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductVersion"), super::PROXY_VERSION);
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\FileVersion"), super::PROXY_VERSION);
         assert_eq!(read_string(r"\StringFileInfo\040904B0\OriginalFilename"), "version.dll");
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\ProxyRevision"), super::PROXY_REVISION.to_string());
 
         // VarFileInfo\Translation: 4 bytes holding [en-US 0x0409, Unicode 0x04B0].
         let (tr_ptr, tr_len) = query_raw(r"\VarFileInfo\Translation");

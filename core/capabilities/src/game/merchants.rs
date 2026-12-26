@@ -12,6 +12,7 @@ use super::{
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::TradeNodeEntry;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -32,8 +33,8 @@ const MAY_STEER: GameFunction<3> = GameFunction::at(0xb5b290);
 /// An envoy's ID, i32, and its mission; a mission's trade node, and its
 /// phase, i32, [`RETURNING`] once the merchant is recalled.
 const ENVOY_ID: usize = 0x44;
-const MISSION: usize = 0x10;
-const MISSION_NODE: usize = 0x80;
+const MISSION: usize = eu4_harmony_core_world::envoys::MISSION;
+const MISSION_NODE: usize = eu4_harmony_core_world::envoys::MISSION_NODE;
 const PHASE: usize = 0x98;
 const RETURNING: i32 = 2;
 /// A merchant's mission's kind, u8: 0 collect, 1 steer.
@@ -46,8 +47,6 @@ const POLICY_COUNT: usize = 0x54;
 /// A policy's key (`std::string`) and its index, i32.
 const POLICY_KEY: usize = 0x10;
 const POLICY_INDEX: usize = 0x50;
-/// A country's entry: its trading policy there, or null.
-const POLICY: usize = 0xb0;
 /// Whether the country may choose the policy in the node, and why not:
 /// `(node, tag, policy, reasons) -> bool`, appending to `reasons`.
 const MAY_CHOOSE: GameFunction<4> = GameFunction::at(0xb5c6a0);
@@ -83,7 +82,7 @@ pub fn points() -> Vec<Point> {
         // The policy button's click: the command's policy and node.
         Point::keep(0x13cba84usize, "44 8b a1 d8 00 00 00", "trade node definition index").uses(&[trade::INDEX]),
         Point::keep(0x13cba8fusize, "4c 63 70 50", "trading policy index").uses(&[POLICY_INDEX]),
-        Point::keep(0x13cc601usize, "48 8b ab b0 00 00 00", "node's trading policy").uses(&[POLICY]),
+        Point::keep(0x13cc601usize, "48 8b ab b0 00 00 00", "node's trading policy").uses(&[TradeNodeEntry::POLICY]),
         Point::keep(MAY_CHOOSE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 56", "may choose a trading policy"),
     ]
 }
@@ -343,7 +342,7 @@ pub fn policies(Session { m, ctx, .. }: Session, key: &str) -> GResult<TradingPo
 }
 
 fn read_policies(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<TradingPolicies> {
-    let following = m.ptr(entry(m, ctx, node)? + POLICY)?;
+    let following = TradeNodeEntry::from_addr(entry(m, ctx, node)?).ok_or_else(|| "missing trade node entry".to_string())?.policy(m)?;
     let mut current = None;
     let mut policies = Vec::new();
     for (policy, key) in all_policies(m)? {
@@ -497,7 +496,7 @@ mod tests {
         let venice = definition("venice", 1).u64(LINKS, link.at() as u64).u64(LINKS + 8, (link.at() + LINK_SIZE) as u64);
         let entry = ven.index() as usize * ENTRY_SIZE;
         let entries = |size| Object::new(entry + ENTRY_SIZE).u8(entry + HAS_MERCHANT, size).i32(entry + STEER_LINK, 0);
-        let (in_venice, in_genoa) = (entries(1).u64(entry + POLICY, policies[0].at() as u64), entries(0));
+        let (in_venice, in_genoa) = (entries(1).u64(entry + TradeNodeEntry::POLICY, policies[0].at() as u64), entries(0));
         let nodes = Object::new(3 * NODE_SIZE);
         for (place, (definition, entries)) in [(1, (&venice, &in_venice)), (2, (&genoa, &in_genoa))] {
             nodes.set(place * NODE_SIZE + DEFINITION, &(definition.at() as u64).to_le_bytes());

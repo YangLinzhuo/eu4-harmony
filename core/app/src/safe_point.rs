@@ -220,6 +220,7 @@ pub fn game_frame() {
         Ok(frame) => {
             eu4_harmony_core_speed::on_game_frame();
             sessions::frame_ran();
+            eu4_harmony_core_script::frame(&m, frame.world());
             if frame.new_session() {
                 eu4_harmony_core_dev::new_session();
                 #[cfg(feature = "dev")]

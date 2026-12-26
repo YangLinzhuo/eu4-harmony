@@ -16,6 +16,10 @@ eu4-harmony-loc = { path = "../../loc" }
 eu4-harmony-logging = { path = "../../logging" }
 eu4-harmony-manifest = { path = "../../manifest" }
 miniz_oxide = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",

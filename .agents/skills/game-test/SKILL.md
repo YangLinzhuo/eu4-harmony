@@ -19,15 +19,21 @@ Every session on this computer tries things in a test game of its own (GLOSSARY)
 
 Done when `stop` reports `released` (or the game ended and auto-released) and `cargo xtask game status` lists no active test game of yours.
 
-## Running limit
+## Running limit and exclusive mode
 
-At most four test games run at once: while four others run, `game start` says which and waits for one of them to end, and each scenario a run plays at once is one of the four. Stop your game as soon as you no longer need it running; every one running takes memory and the graphics card's from the computer.
+At most four shared test games run at once: while four others run, `game start` says which and waits for one of them to end, and each scenario a run plays at once is one of the four. Stop your game as soon as you no longer need it running; every one running takes memory and the graphics card's from the computer.
+
+For performance measurements or interference-free runs, use **exclusive mode** (writer-preference FIFO — it drains running test games without killing them and blocks new shared starts until done):
+
+- **Single run**: `cargo xtask game start --exclusive --owner <name> ...` holds exclusive access for that test game's entire lifetime (including vanilla restarts) until it exits or is stopped.
+- **Multi-launch scripts (such as alternating A/B benchmarks)**: `cargo xtask game exclusive --owner <name> [--purpose "<text>"] -- <program> [args...]` drains running test games, propagates `EU4_HARMONY_EXCLUSIVE` to the child process tree so nested `game start` / `game stop` / `scenario` / `game exclusive` calls run reentrantly (at most one running test game at a time inside the scope), cleans up any leftover scope test games on exit, and forwards the child's exit code.
+- **Scenarios**: `perf` (`perf-early`, `perf-late`) acquires one continuous exclusive hold automatically after building; pass `--exclusive` to `cargo xtask scenario` to run any other scenarios sequentially under one exclusive hold (incompatible with `--jobs > 1`).
 
 ## Reference
 
-- **Owner**: `--owner <name>`, which `game start`, `game stop` and `cargo xtask scenario` need, with no default, so that no two runs share a test game; it names your test game and its pipe, `\\.\pipe\eu4-harmony-<name>`.
-- **Options**: `game start --purpose <text>` describes the run in `status`; `game start --timeout <seconds>` waits longer than 300 s for the main menu; `game start --visible` shows the window from startup and `--sound` keeps the sound, independently, each only when the user asks to watch or hear the game (`eu4-harmony game --test-game <owner> desktop hide` hides it again); `--seed <n>` passes the game its own `-seed`; `--mod <folder>` puts a mod's folder in the test game's playset, as a scenario's test mods are, for trying a mod of your own; `--game-dir` names a game folder other than the one found.
-- **Status**: `cargo xtask game status` reaps any orphaned claims left behind if a follower was killed externally, then prints each active test game's holder, purpose and process, the `eu4.exe` that are no test game's (the player's, or an older checkout's), and folders no claim refers to.
+- **Owner**: `--owner <name>`, which `game start`, `game stop`, `game exclusive` and `cargo xtask scenario` need, with no default, so that no two runs share a test game; it names your test game and its pipe, `\\.\pipe\eu4-harmony-<name>`.
+- **Options**: `game start --purpose <text>` describes the run in `status`; `game start --exclusive` acquires a single-game exclusive hold; `game start --timeout <seconds>` waits longer than 300 s for the main menu; `game start --visible` shows the window from startup and `--sound` keeps the sound, independently, each only when the user asks to watch or hear the game (`eu4-harmony game --test-game <owner> desktop hide` hides it again); `--seed <n>` passes the game its own `-seed`; `--mod <folder>` puts a mod's folder in the test game's playset, as a scenario's test mods are, for trying a mod of your own; `--game-dir` names a game folder other than the one found.
+- **Status**: `cargo xtask game status` reaps any orphaned claims or dead exclusive holds left behind, then prints any active/draining or queued exclusive holds, each active test game's holder, purpose and process, the `eu4.exe` that are no test game's (the player's, or an older checkout's), and folders no claim refers to.
 - **Steam features**: `cargo xtask game start` spawns `eu4.exe` directly without `steam_appid.txt`, so `steam_api64.dll` sees no Steam session (`SteamUser()->BLoggedOn()` is false and the achievements button stays disabled). When a run needs Steam features (such as opening `achievements_window`, Steam stats, or Rich Presence), set `$env:SteamAppId = '236850'; $env:SteamGameId = '236850'` in the shell that runs `cargo xtask game start`; leave them unset for ordinary runs so test games stay disconnected from the player's Steam achievements.
 - **The player** plays from Steam as always, beside the test games: their game is no claim's, and no command ends it.
 - **Installing into the game folder** (`cargo xtask install`) changes the player's own framework, and the player's game must be closed meanwhile, which the command does not check; test games may run, since they load only `version.dll` from the game folder. Do it only when the user asks.

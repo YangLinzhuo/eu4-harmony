@@ -58,7 +58,7 @@ Steam이 Harmony를 자동으로 최신 상태로 유지합니다. 새 `version.
 
 #### 수동 설치 (GitHub Releases)
 
-[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases)에서 `eu4-harmony-<version>-windows-x64.zip`을 받아 게임을 닫은 뒤 `eu4.exe`가 있는 게임 폴더에 압축 해제할 수도 있습니다. 다른 로더의 `version.dll`이 이미 있다면 덮어쓰이지 않도록 압축을 풀기 전에 `version.dll.<소문자 제품명>`으로 이름을 바꾸세요. 로컬 설치본은 창작마당보다 우선하므로 자동 업데이트되지 않습니다. 창작마당 자동 업데이트로 돌아가려면 게임 폴더의 `eu4-harmony\` 안 `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, `fonts\`를 삭제하세요. 일반 플레이어는 CLI 압축 파일(`eu4-harmony-cli-*.zip`)이 필요하지 않습니다.
+[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases)에서 `eu4-harmony-<version>-windows-x64.zip`을 받아 게임을 닫은 뒤 `eu4.exe`가 있는 게임 폴더에 압축 해제할 수도 있습니다. 다른 로더의 `version.dll`이 이미 있다면 덮어쓰이지 않도록 압축을 풀기 전에 `version.dll.<소문자 제품명>`으로 이름을 바꾸세요. 로컬 설치본은 창작마당보다 우선하므로 자동 업데이트되지 않습니다. 창작마당 자동 업데이트로 돌아가려면 게임 폴더의 `eu4-harmony\` 안 `eu4_harmony_core.dll`, `fonts\`를 삭제하세요. 일반 플레이어는 CLI 압축 파일(`eu4-harmony-cli-*.zip`)이 필요하지 않습니다.
 
 #### 제거 방법
 

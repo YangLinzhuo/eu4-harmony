@@ -176,6 +176,8 @@ Read from `eu4.exe` on 2026-11-11, and tried in the game the same day ([the run]
 
 ## Executing a declaration of war and joining participants
 
+In `0x501290`, the calls at `0x501862` and `0x50189d` add the first attacker and defender to the newly constructed war. Either can fail. On success RBX holds this war at `0x502dea`, after initial calls to arms. The scripted diplomatic effect at `0x502df1` can add participants to this or another war before the declaration returns.
+
 Read from `eu4.exe` and profiled on 2026-12-10 (`war-declare-batch`).
 
 - **Execution (`0x501290`, `CDeclareWarAction::Execute`)**: creates the war, calls `0x502e80` twice (only callers in the binary: `0x502caa` for attackers, `0x502ccb` for defenders) to add each side's subjects and allies, and finishes with `0xd8f790(war)` (country-knowledge refresh) and `0x38dfe0` (exiles armies without military access).
@@ -199,3 +201,21 @@ Read from `eu4.exe` and profiled on 2026-12-10 (`war-declare-batch`).
 - `+0x40` of a declaration, which some of the AI's calls set to 1.
 - A human player as the other country (multiplayer, out of scope), whose answer comes later through C7's offers.
 - The costs the declare war window confirms before sending (`0x507200`, `0x506e60`, `0x50bed0`); the framework sends without that confirmation, as a player who confirms does.
+
+## War creation and participation
+
+The declaration allocates a war at `0x50181f`, populates both sides, then appends it to the world at `0x501921`. The rebel faction's country creation routine (`0xaa5ef0`) instead appends the new war before adding participants. Both reach `0xd85e50` with the war in RCX, from `0x501b49` and `0xaa69d2` respectively. The succession path at `0x2a2db6` can run the same initialization after adding a defender to an existing conflict.
+
+At `0x501b49` the target can still lead the defense until its overlord joins. On a declaration against Athens, the initial defender at this point is Athens, yet Byzantium leads by the time declaration execution finishes. The declaration reaches `0x502df6` with the leaders after the initial calls to arms. Restoring a war from a save bypasses these creation paths.
+
+War participation changes at `0xd89cd0` and `0xd8caf0` for entry and `0xd8ba80` and `0xd8e6b0` for exit. Removal can recurse for dependents or invalidate the war. Read both sides around the outer call and check the world list before following the pointer again. The first tag on each side leads it. A declaration populates both lists before the declaration callback.
+
+## Relations and agreements
+
+Opinion additions at `0x28c2c0` and `0x28c4f0` and unlinking at `0x28c7a0` affect one directed pair. Compare the multiplicity of each modifier type in that bucket. Spy exposure at `0xaef33c` writes both the relation date and the mission flag.
+
+In `0xa675b0` the prior truce bit is saved at `0xa675d4`. The date calculation at `0xa6fd50` leads to `0xa6766c` on expiry. The age check at `0xa67635` skips this calculation for dates outside the maximum truce window and clears the bit at `0xa6767d`. Both paths store the result at `0xa67681`. Count the falling edge there. War entry branches at `0xa67600` to a different store at `0xa68554`. The shared epilogue at `0xa6855c` also serves paths that skip the clear. After the first store, `0xa67689` loads the world pointer and `0xa67690` compares the old and new flags before branching.
+
+Embargo changes update one directed relation at `0xa6fe82`. A guarantee links both sides at `0xa5f230`. The subsidy path registers one agreement at `0x5479d4` after linking local references. Termination at `0xa62f80` marks the agreement removed at +0x28. Repeating termination on a marked agreement does not end a second subsidy. Fabrication at `0x575490` identifies both countries and the province, whereas a claim insertion alone gives no cause.
+
+Joining a religious league at `0xa7f340` adds a tag to the league's member list at +0x628. An existing member does not join again.

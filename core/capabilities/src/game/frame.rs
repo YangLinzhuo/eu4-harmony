@@ -91,6 +91,10 @@ pub struct Heard {
 }
 
 impl Frame {
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
     /// The session's number.
     pub fn session(&self) -> u64 {
         self.session

@@ -31,10 +31,10 @@ pub use application::Application;
 pub use camera::{Camera, CameraViews};
 pub use console::ConsoleResult;
 pub use country::{
-    Age, AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation, Dynasty,
-    EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, OpinionModifierType,
-    Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, Siege, SubjectEntry, SubjectRelation,
-    SubjectType, TechGroup, Technology, Unit, UnitType, War,
+    Age, AgeAbility, AiKing, Battle, BattleCountry, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation,
+    Dynasty, EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier,
+    OpinionModifierType, Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, Siege, SubjectEntry,
+    SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
 pub use diplomacy::{
     AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
@@ -48,6 +48,7 @@ pub use gui::{
 pub use province::{
     Adjacency, Building, BuildingSlot, CenterOfTrade, CenterOfTradeData, Construction, Culture, EdictDefinition, GreatProject, GreatProjectDef, HistoryEntry,
     Institution, Map, ModifierSet, Province, ProvinceEdict, ProvinceGeometry, ProvinceState, Terrain, TradeGood, TradeNode, TradeNodeDefinition,
+    TradeNodeEntry,
 };
 pub use session::GameSession;
 pub use setup::GameSetup;

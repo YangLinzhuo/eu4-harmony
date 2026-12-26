@@ -58,7 +58,7 @@ Steam 会自动保持 Harmony 最新。当更新包含新版 `version.dll` 时�
 
 #### 手动安装（GitHub Releases）
 
-也可从 [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) 下载 `eu4-harmony-<version>-windows-x64.zip`，关闭游戏后解压到游戏目录（与 `eu4.exe` 同级）。若游戏目录中已有其他加载器的 `version.dll`，请先重命名为 `version.dll.<小写产品名>` 再解压以免覆盖。本地核心优先于工坊核心，因此 Steam 不会自动更新手动安装版；如需切回工坊自动更新，删掉游戏目录 `eu4-harmony\` 下的 `eu4_harmony_core.dll`、`eu4_harmony_crash_dumps.dll` 和 `fonts\` 即可。普通玩家不需要单独下载命令行工具压缩包（`eu4-harmony-cli-*.zip`）。
+也可从 [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) 下载 `eu4-harmony-<version>-windows-x64.zip`，关闭游戏后解压到游戏目录（与 `eu4.exe` 同级）。若游戏目录中已有其他加载器的 `version.dll`，请先重命名为 `version.dll.<小写产品名>` 再解压以免覆盖。本地核心优先于工坊核心，因此 Steam 不会自动更新手动安装版；如需切回工坊自动更新，删掉游戏目录 `eu4-harmony\` 下的 `eu4_harmony_core.dll` 和 `fonts\` 即可。普通玩家不需要单独下载命令行工具压缩包（`eu4-harmony-cli-*.zip`）。
 
 #### 卸载
 

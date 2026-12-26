@@ -77,6 +77,9 @@ Found by scanning `.rdata` for vtables with the command layout ([commands.md](..
 
 ## Decisions and missions
 
+- **Decision country**. At `0x489ebf` the executor `0x4896d0` resolves the command scope's root through `0x6f7be0` into `RBP+0x520`. It uses that tag to index the country table and preserves it across the effect at `0x48a211`. The continuation at `0x48a21b` loads the world's human player flags.
+- **Mission insertion**. Both the reward (`0x8d7a90`) and the script effect (`0x6b9110`) use the shared set insertion `0x429ad0`. It returns the caller's result pointer in RAX, with byte `+8` clear for a duplicate (`0x429ba9`) and set for a new entry (`0x429db3`). The reward saves its tag at `0x8d7aac` in `RBP+0x68` and uses `RBP+0x10` for the result at `0x8d7cd1`, returning to `0x8d7cd6`. The effect keeps the scope in RBX at `0x6b912f` and passes `RSP+0x60` at `0x6b9471`. Its invalid-scope path also reaches `0x6b9476` without inserting anything. Check the result address before the insertion byte.
+- **Accepting rebel demands**. The command `0xaa91c0` retains its receiver in R13 at `0xaa91dc`. It passes the scope at `+0x50` to `0xaa3210` at `0xaa9aa9`, returning to `0xaa9aae`. Both this handler (`0xaa323d`) and the scripted mission read the override country at `+0x44` when its valid byte at `+0x4b` is set, otherwise the primary tag at `+0x2c`.
 - **Taking a decision**: the view's button (`0x1063660`) calls `0x488050(database, decision, scope)` (triggers.md). The scope written carries `seed` and `random`.
 - **The country's missions** (`country_missions`, `0x3809`, inline at country `+0x99d8`, vtable `0x1c573c8`, writer `0x445540`): a game array of columns at `+0x10` (data `+0x18`, 0x18-byte items, count `+0x24`), each a game array of mission series (class `0x1cc2188`), written as `mission_slot`; a series keeps its missions (class `0x1cc21c8`) in a game array at `+0x120` (`0x8d78a9`). The 1592 Netherlands had five columns of two series, 64 missions. Whether a mission is completed is `0x1796c0(country, mission)`, and whether it can be completed `0x8d4fc0(mission, tag)` (triggers.md); the missions before one are checked by `0x8d4e50`, over a list whose layout was not worked out.
 
@@ -106,3 +109,18 @@ Read on 2026-11-11, from the code and from a new game as the Mamluks in memory, 
 - Where the game completes and fails an agenda, and in which scope it asks `task_requirements` there; the framework asks them in the agenda's own scope.
 - Whether the parliament view refuses a bribe whose `trigger` does not hold, and its texts for a seat that asks none or backs the issue already; the framework says those in its own words.
 - Which of a mechanic's powers and interactions the government view shows, beyond the interactions' `potential`; the framework lists every power.
+
+## Idea and agenda changes
+
+- Selecting a group (`0x32e6a0`) appends a slot to the country's vector at `+0x1438`. Abandoning one (`0x32f060`) compacts it. The spending and script paths reach `0x331b90` to add an idea. Removing an idea at `0x332370` first compares the requested idea against the entry at `count - 1` (`0x3323c5` through `0x3323d1`). Its later zero-count branch at `0x3323dd` is unreachable for a valid match. Removing the last idea leaves the group selected. Free groups belong to national ideas. The number of entries in a group's own idea vector gives the completion threshold.
+- The estate agenda command and script reach `0x40ec70`, which installs the active agenda at country `+0x21c8`. The diet event installs an agenda with `0x416a90` and daily resolution can clear its slot with `0x416a30`. The estate removal path at `0x37bf90` destroys the previous scope and clears the pointer. Losing the agenda before its stored deadline does not by itself distinguish success from cancellation.
+
+The country update selects a failing effect at `0x2f0baf` for a failed condition or a timeout. The completion effect at `0x2f0dc5` follows a successful requirements check. Invalidation selects another effect at `0x2f0c66`. The same slot clear follows all three.
+
+## Policy and privilege membership
+
+The setters `0x958780` and `0x958ad0` take the active policies at country +0x140 and the policy definition. Look for that definition at +0x10 in the records of all three lists, spaced 0x30 bytes apart from +0x10. Only a change of membership establishes enactment or removal.
+
+An estate grants a privilege through `0x71fb10` and removes it through `0x71ff80`. The estate entry, privilege and country tag arrive together. Check the grant list on return because either call can leave it unchanged.
+
+Abdication calls `0x30b170` at `0x2bc93d`. The ruler pointer must change before the call returns. Other calls to the same replacement function do not establish abdication.

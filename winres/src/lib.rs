@@ -2,7 +2,7 @@
 //! (`VS_VERSION_INFO`) resource with no external crates or `rc.exe` lookup.
 //!
 //! Every shipped binary (`version.dll`, `eu4_harmony_core.dll`,
-//! `eu4_harmony_crash_dumps.dll`, `eu4-harmony.exe`) links this resource from
+//! `eu4-harmony.exe`) links this resource from
 //! its `build.rs` so Windows Explorer, external tools, and security scanners
 //! see consistent product metadata.
 use std::{env, fs, path::PathBuf};
@@ -35,6 +35,7 @@ pub struct VersionInfo<'a> {
     pub legal_copyright: &'a str,
     pub original_filename: &'a str,
     pub product_name: &'a str,
+    pub extra_strings: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> VersionInfo<'a> {
@@ -49,7 +50,15 @@ impl<'a> VersionInfo<'a> {
             legal_copyright: "Copyright (c) 2026 Kisin Wen (MIT License)",
             original_filename: filename,
             product_name: "Harmony",
+            extra_strings: &[],
         }
+    }
+
+    /// Attaches additional `StringFileInfo\040904B0` entries (such as
+    /// `ProxyRevision` on `version.dll`).
+    pub const fn with_extra_strings(mut self, extra_strings: &'a [(&'a str, &'a str)]) -> Self {
+        self.extra_strings = extra_strings;
+        self
     }
 }
 
@@ -135,7 +144,7 @@ pub fn build_version_res(meta: &VersionInfo<'_>, file_type: FileType) -> Vec<u8>
         version_node(buf, "StringFileInfo", 0, 1, |buf| {
             // English (US) 0x0409 + Unicode 0x04B0.
             version_node(buf, "040904B0", 0, 1, |buf| {
-                for (key, value) in strings {
+                for &(key, value) in strings.iter().chain(meta.extra_strings.iter()) {
                     let units = u16::try_from(value.encode_utf16().count() + 1).expect("string length fits in u16");
                     version_node(buf, key, units, 1, |buf| {
                         push_utf16_nul(buf, value);
@@ -271,6 +280,9 @@ mod tests {
         assert_eq!(read_string(r"\StringFileInfo\040904B0\OriginalFilename"), meta.original_filename);
         assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductName"), meta.product_name);
         assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductVersion"), meta.version);
+        for &(key, value) in meta.extra_strings {
+            assert_eq!(read_string(&format!(r"\StringFileInfo\040904B0\{key}")), value);
+        }
 
         let (tr_ptr, tr_len) = query_raw(r"\VarFileInfo\Translation");
         assert_eq!(tr_len, 4);
@@ -282,6 +294,9 @@ mod tests {
     fn dll_and_app_resources_parse_through_ver_query_value() {
         let dll = VersionInfo::harmony("1.4.2", "Harmony Core for Europa Universalis IV", "eu4_harmony_core.dll");
         verify_resource(&dll, FileType::Dll);
+
+        let proxy = VersionInfo::harmony("2.0.0", "Harmony for Europa Universalis IV", "version.dll").with_extra_strings(&[("ProxyRevision", "2")]);
+        verify_resource(&proxy, FileType::Dll);
 
         let app = VersionInfo::harmony("2.10.3-rc.1+abc", "Harmony CLI for Europa Universalis IV", "eu4-harmony.exe");
         verify_resource(&app, FileType::App);

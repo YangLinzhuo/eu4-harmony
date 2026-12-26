@@ -58,7 +58,7 @@ $s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]
 
 #### 手動インストール（GitHub Releases）
 
-[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) から `eu4-harmony-<version>-windows-x64.zip` をダウンロードし、ゲームを閉じた状態で `eu4.exe` と同じフォルダへ展開することもできます。他ローダーの `version.dll` がある場合は上書きを防ぐため展開前に `version.dll.<小文字の製品名>` へリネームしてください。ローカル版はワークショップ版より優先されるため自動更新されません。自動更新へ戻すにはゲームフォルダ内 `eu4-harmony\` の `eu4_harmony_core.dll`・`eu4_harmony_crash_dumps.dll`・`fonts\` を削除してください。一般プレイヤーは CLI アーカイブ（`eu4-harmony-cli-*.zip`）を導入する必要はありません。
+[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) から `eu4-harmony-<version>-windows-x64.zip` をダウンロードし、ゲームを閉じた状態で `eu4.exe` と同じフォルダへ展開することもできます。他ローダーの `version.dll` がある場合は上書きを防ぐため展開前に `version.dll.<小文字の製品名>` へリネームしてください。ローカル版はワークショップ版より優先されるため自動更新されません。自動更新へ戻すにはゲームフォルダ内 `eu4-harmony\` の `eu4_harmony_core.dll`・`fonts\` を削除してください。一般プレイヤーは CLI アーカイブ（`eu4-harmony-cli-*.zip`）を導入する必要はありません。
 
 #### アンインストール
 

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 eu4-harmony-client = { path = "../client" }
+eu4-harmony-core-script = { path = "../core/script", default-features = false }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-lua = { path = "../lua" }

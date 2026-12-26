@@ -41,3 +41,11 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with 
 - Which kind of country the other sets from `+0x3088` on are for.
 - What the transform at a record's `+0x40` does for each kind it is set for; the framework reads totals through the getter, which applies it, and raw values from the sets.
 - Whether `0x7ac600` and `0x7ac7f0` can both say yes for one government, where `0x92e420` would take devotion and strengthening the government horde unity.
+
+## Named modifier mutations
+
+Country insertion goes through `0x3283c0`, which updates the list at `+0x1f0`. The extension path at `0x328b40` updates an existing end date at `0x328c21` only when the new date is later. The country remains in RBP from `0x328b57`.
+
+Country removal by predicate goes through `0x3288b0`. The filters built at `0x2ed290` and `0x2ee551` and passed at `0x2ed2b5` and `0x2ee574` use the expiry predicate (`0x2ed2c0` via `0x42f330`). It compares the date to the end at +0x44 and skips permanent dates. The filter unlinks matching entries at `0x328a3b` through `0x3286e0`. The latter also handles removals outside the expiry check. An end date alone cannot identify why a modifier disappeared.
+
+For provinces see [province modifier removal](../provinces/provinces.md#province-modifier-removal).

@@ -1,7 +1,8 @@
 //! `eu4-harmony wiki`: the reference, made from the framework's own
-//! descriptions (`eu4_harmony_remote`), never written by hand
+//! descriptions (`eu4_harmony_remote` and `eu4_harmony_core_script`)
 //! (ADR one-capability-catalogue). Topics nest: `wiki`, `wiki army`, `wiki army
 //! move`.
+use eu4_harmony_core_script::{Category, CATALOGUE};
 use eu4_harmony_remote::{capabilities, groups, lua, prose, signals::SIGNALS, Capability, Code, Group, API_VERSION};
 use std::fmt::Write as _;
 
@@ -20,12 +21,25 @@ pub fn page(topics: &[String]) -> Result<String, String> {
             None => Err(format!("no topic {group}; eu4-harmony wiki lists them")),
         },
         [group, rest @ ..] => {
+            if let ("script", [topic, path @ ..]) = (*group, rest) {
+                if let Some(category) = CATALOGUE.iter().find(|c| c.topic == *topic) {
+                    return script_page(category, path);
+                }
+            }
             let name = format!("{group}.{}", rest.join("."));
             match capabilities().into_iter().find(|c| c.name() == name) {
                 Some(c) => Ok(capability_page(&c)),
                 None => Err(format!("no capability {name}; eu4-harmony wiki {group} lists the group's")),
             }
         }
+    }
+}
+
+fn group_description(group: &Group) -> String {
+    if group.name == "script" {
+        "On actions, flags, variables and events.".to_owned()
+    } else {
+        prose(group.about)
     }
 }
 
@@ -41,14 +55,14 @@ topics:
   manifest  eu4-harmony/manifest.toml, and the permissions it declares
   remote    how a remote client plays a game, and the command line's exit codes
   errors    the codes a failed capability answers
-  signals    what extensions hear and remote control numbers, and reading them
+  signals   what extensions hear and remote control numbers, and reading them
 
 capability groups (eu4-harmony wiki <group>, then <group> <capability>):
 "
     );
     let width = groups().iter().map(|g| g.name.len()).max().unwrap_or(0) + 2;
     for g in groups() {
-        let _ = writeln!(text, "  {:<width$}{}", g.name, prose(g.about));
+        let _ = writeln!(text, "  {:<width$}{}", g.name, group_description(&g));
     }
     text
 }
@@ -60,7 +74,7 @@ fn group_page(group: &Group) -> String {
     let mut text = match unnamed.first() {
         Some(c) if named.is_empty() => return capability_page(c),
         Some(c) => format!("{}\n", capability_page(c)),
-        None => format!("{}: {}\n\n", group.name, prose(group.about)),
+        None => format!("{}: {}\n\n", group.name, group_description(group)),
     };
     for c in named {
         let side = match (c.extensions, c.as_game) {
@@ -71,7 +85,40 @@ fn group_page(group: &Group) -> String {
         let _ = writeln!(text, "  {}{side}", c.name());
         let _ = writeln!(text, "      {}", first_sentence(c.about));
     }
+    if group.name == "script" {
+        text.push_str("\nHarmony adds these on actions to Paradox script. No Lua or manifest is needed.\n");
+        for category in CATALOGUE {
+            let _ = writeln!(text, "  eu4-harmony wiki script {}    {} in {}", category.topic, category.title, category.files);
+        }
+    }
     text
+}
+
+fn script_page(category: &Category, rest: &[&str]) -> Result<String, String> {
+    let command = format!("eu4-harmony wiki script {}", category.topic);
+    if rest.is_empty() {
+        let mut text = format!("{} in {}\n\n", category.title, category.files);
+        let width = category.entries.iter().map(|e| e.name.len()).max().unwrap_or(0) + 2;
+        for entry in category.entries {
+            let _ = writeln!(text, "  {:<width$}{}", entry.name, entry.summary);
+        }
+        let _ = writeln!(text, "\nFor scopes and an example, run {command} <name>.");
+        return Ok(text);
+    }
+    let name = rest.join(".");
+    let Some(entry) = category.entries.iter().find(|entry| entry.name == name) else {
+        return Err(format!("Unknown script entry {name}. Run {command} to list available entries."));
+    };
+    let mut text = format!("{}\n\n{}\n{}\n\n", entry.name, entry.summary, entry.details);
+    for scope in entry.scopes {
+        let _ = writeln!(text, "  {} ({})    {}", scope.name, scope.kind, scope.role);
+    }
+    let _ = writeln!(text, "\nExample for {}\n\n{} = {{", category.files, entry.name);
+    for line in entry.example_body.lines() {
+        let _ = writeln!(text, "    {line}");
+    }
+    text.push_str("}\n");
+    Ok(text)
 }
 
 /// One capability: what it does, how it is called from Lua and from the
@@ -312,6 +359,51 @@ mod tests {
             let shown = format!("\n{}\n", c.name());
             assert!(page.starts_with(&shown[1..]) || page.contains(&shown), "{page}");
             assert_eq!(page.contains("Lua:"), c.extensions, "{page}");
+        }
+    }
+
+    #[test]
+    fn script_reference_lists_each_entry_and_its_scopes_without_shadowing_capabilities() {
+        let overview = page(&words("script")).unwrap();
+        let description = overview.lines().next().unwrap().strip_prefix("script: ").unwrap();
+        assert!(description.contains("On actions") && index().contains(description));
+        let mut topics = std::collections::HashSet::new();
+        for category in CATALOGUE {
+            assert!(topics.insert(category.topic));
+            assert!(overview.contains(&format!("wiki script {}", category.topic)));
+            let list = page(&words(&format!("script {}", category.topic))).unwrap();
+            assert!(list.contains(category.files));
+            let mut names = std::collections::HashSet::new();
+            let mut columns = std::collections::HashSet::new();
+            for entry in category.entries {
+                let row = list.lines().find(|s| s.split_whitespace().next() == Some(entry.name)).unwrap();
+                columns.insert(row.strip_suffix(entry.summary).unwrap().len());
+                assert!(names.insert(entry.name));
+                assert!(list.contains(entry.name) && list.contains(entry.summary));
+                let path = format!("script {} {}", category.topic, entry.name);
+                let detail = page(&words(&path)).unwrap();
+                assert_eq!(detail, page(&words(&path.replace(' ', "."))).unwrap());
+                assert!(detail.contains(&format!("{} = {{", entry.name)));
+                assert!(detail.contains(entry.details) && detail.contains(category.files));
+                for scope in entry.scopes {
+                    assert!(detail.contains(&format!("{} ({})", scope.name, scope.kind)));
+                    assert!(detail.contains(scope.role));
+                }
+            }
+            assert_eq!(columns.len(), 1);
+        }
+        assert!(page(&words("script fire_event")).unwrap().contains("game.script.fire_event"));
+    }
+
+    #[test]
+    fn on_action_lookup_requires_an_exact_name() {
+        let detail = page(&words("script on_actions on_war_declared")).unwrap();
+        assert!(detail.contains("ROOT (country)") && detail.contains("FROM (country)"));
+        assert!(detail.contains("change_variable"));
+        let assault = page(&words("script on_actions on_assault_started")).unwrap();
+        assert!(assault.contains("ROOT (province)") && assault.contains("FROM (country)") && assault.contains("leading besieger"));
+        for path in ["script on_actions unknown", "script on_actions on_war_declared extra"] {
+            assert!(page(&words(path)).unwrap_err().contains("wiki script on_actions"));
         }
     }
 

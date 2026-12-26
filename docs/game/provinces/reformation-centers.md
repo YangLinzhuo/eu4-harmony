@@ -114,3 +114,5 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 
 
 The unrelated `building_prov` object found at the captured address is described under [province persistence records](../program/province-records.md). [Crash evidence](../../research/reformation-center-crash.md) preserves the captured registers, object identification and causal limits.
+
+The source pointer writes are at `0xdae3d4` for ordinary creation, `0xd37b5c` for religious propagation and `0x449f38` for removal. In all three cases RAX holds the source province. Restoring the pointer from a save uses a separate write.

@@ -51,9 +51,9 @@ const MOST: usize = 10_000;
 /// The agenda in progress (country `+0x21c8`, null for none): its
 /// definition, the day it expires, its estate, and its own scope, which
 /// keeps the provinces and countries its script picked (`agenda_province`).
-const ACTIVE_AGENDA: usize = 0x21c8;
+const ACTIVE_AGENDA: usize = eu4_harmony_core_world::Country::ACTIVE_AGENDA;
 const ACTIVE_DEFINITION: usize = 0x0;
-const ACTIVE_EXPIRES: usize = 0x8;
+const ACTIVE_EXPIRES: usize = eu4_harmony_core_world::Country::AGENDA_EXPIRES;
 const ACTIVE_ESTATE: usize = 0x10;
 const ACTIVE_SCOPE: usize = 0x18;
 /// An agenda's key and its requirements (`task_requirements`), a block of

@@ -34,8 +34,9 @@ usage:
       library that holds Europa Universalis IV. Every command that needs the
       game finds it so; game, install and scenario take --game-dir for
       another.
-  cargo xtask game start --owner <name> [--purpose <text>] [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>] [--game-dir <dir>]
+  cargo xtask game start --owner <name> [--purpose <text>] [--exclusive] [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>] [--game-dir <dir>]
   cargo xtask game stop --owner <name>
+  cargo xtask game exclusive --owner <name> [--purpose <text>] -- <program> [args...]
   cargo xtask game status
       Isolated test games started from the game folder with a pure synthetic
       user folder, a core and a pipe of their own (docs/dev-tools.md#test-games).
@@ -46,7 +47,10 @@ usage:
       dev.toml and each --save (an explicit .eu4 file path, or a save name in
       %LOCALAPPDATA%\\eu4-harmony-dev\\saves\\), then starts the game hidden and
       without sound and waits for its main menu, releasing automatically if
-      the start fails; --visible shows its window from startup, --sound keeps
+      the start fails; --exclusive queues a writer-preference exclusive hold
+      bound to that test game's lifetime (draining running test games, blocking
+      new shared starts until the game exits or is stopped, including across
+      vanilla restarts); --visible shows its window from startup, --sound keeps
       its sound, --player copies the player's current game settings, framework
       settings and active playset (relocated descriptors, without copying mod
       trees) into the test game's user folder (--player-settings,
@@ -56,10 +60,16 @@ usage:
       eu4-harmony game --test-game <owner>, or EU4_HARMONY_TEST_GAME. When the
       game ends (on quit, crash, or via stop), its claim is released
       automatically, keeping logs and crash folders in kept\\ for 7 days and
-      removing the rest. status lists active test games and any eu4.exe that
-      belongs to no test game, cleaning up any ended claims left behind.
-      --owner names the test game and its pipe; it has no default, so that no
-      two runs share a test game.
+      removing the rest. exclusive acquires a process-bound exclusive scope
+      (draining running test games in FIFO order), propagates its token via
+      EU4_HARMONY_EXCLUSIVE so child game start/stop/scenario calls run
+      reentrantly (at most one test game at a time inside the scope), cleans up
+      any leftover scope test games on exit, and forwards the child's exit code.
+      status lists active test games, any active or queued exclusive holds, and
+      any eu4.exe that belongs to no test game, cleaning up any ended claims or
+      exclusive holds left behind. --owner names the test game (or exclusive
+      hold) and its pipe; it has no default, so that no two runs share a test
+      game.
   cargo xtask install [--uninstall] [--game-dir <dir>]
       With no game running, copies the files the game loads as last built, a
       player build or a developer build, into the game folder: version.dll in
@@ -84,7 +94,12 @@ usage:
       or --channel beta for the beta item), unless --no-workshop is given.
       GitHub publication uses --no-workshop and needs neither the game nor
       Steam.
-  cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--game-dir <dir>]
+  cargo xtask workshop-pack-release [--archive <zip>] [--repo <owner/name>]
+      Packs target\\workshop\\harmony\\ directly from the published GitHub Release
+      framework ZIP for the checked-out vX.Y.Z tag (or from a local --archive
+      ZIP), verifying the exact commit, file set and PE invariants so Steam
+      Workshop and GitHub Release ship byte-identical binaries.
+  cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--allow-local-build] [--game-dir <dir>]
       Uploads target\\workshop\\harmony\\ (or harmony-beta\\ for --channel beta)
       to Harmony's Workshop item through the game folder's steam_api64.dll and
       the signed-in desktop Steam client, without displacing its session. By
@@ -93,12 +108,14 @@ usage:
       metadata alongside the upload, or --visibility to change visibility.
       Public updates need clean source merged into origin/release/X.Y.x (or
       origin/master for retired lines), the existing local and remote vX.Y.Z
-      tag at HEAD, a CHANGELOG.md section and the matching packed item. Beta
-      updates accept any clean commit merged into origin/master (or any clean
-      branch with --allow-branch) without requiring a version tag, using --note
-      or the commit subject as the change note. --create makes the channel's
-      item (private unless --visibility is given) and records its id in
-      workshop\\item.toml (docs/dev-tools.md).
+      tag at HEAD, a CHANGELOG.md section and a public item packed from the
+      matching GitHub Release ZIP (`cargo xtask workshop-pack-release`; pass
+      --allow-local-build only to override). Beta updates accept any clean
+      commit merged into origin/master (or any clean branch with --allow-branch)
+      without requiring a version tag, using --note or the commit subject as
+      the change note. --create makes the channel's item (private unless
+      --visibility is given) and records its id in workshop\\item.toml
+      (docs/dev-tools.md).
   cargo xtask workshop-sync-page [--channel public|beta] [--visibility public|friends|private|unlisted] [--game-dir <dir>]
       Syncs the 5 localized titles (workshop\\item.toml [titles]), BBCode
       descriptions (workshop\\description.<lang>.bbcode), tags
@@ -116,12 +133,19 @@ usage:
       skips [rsp/rbp + offset] stack-slot accesses in refs:.
   cargo xtask decompile --init [--rebuild] [--module <file>] [--game-dir <dir>]
   cargo xtask decompile --status | --stop [--module <file>]
-  cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] <rva>...
+  cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] [--addrs] [--context <n> | --lines <start..end>] [--no-types] [--type <param_n=type>...] [--sig <signature>] <rva>...
       Decompiles functions to C pseudocode using a persistent local Ghidra
       project under %LOCALAPPDATA%\\eu4-harmony-dev\\ghidra\\ (docs/dev-tools.md).
       Run --init once per binary to import and auto-analyze it, then query any
-      RVA via the auto-started warm server (or --oneshot). For eu4.exe, rewrites
-      default VA symbols to RVAs and annotates addresses named in
+      RVA (including `eu4+0x...` / `eu4.exe+0x...` prefixes) via the
+      auto-started warm server (or --oneshot). Interior RVAs highlight their
+      matching C line(s); --addrs prints per-line RVAs, --context <n> slices
+      around matched interior lines, and --lines <start..end> slices by line
+      number. For eu4.exe, verified layouts, globals, and signatures in
+      docs/game/types.toml are applied in memory (--no-types disables them);
+      --type and --sig apply temporary single-query overrides that roll back
+      immediately. Rewrites Ghidra default VA symbols and VA literals to RVAs
+      for every module, and annotates eu4.exe addresses named in
       docs/game/addresses.toml.
   cargo xtask addresses
       Writes docs/game/addresses.toml again from the research notes and
@@ -136,9 +160,12 @@ usage:
       docs/game/addresses.toml. --brief prints only function/index summaries.
   cargo xtask verify-binaries [--dir <dir>]
       Checks PE invariants on the built shipped binaries (in the release output
-      by default): eu4_harmony_core.dll exports only eu4_harmony_bootstrap (at
-      the end of .text) and eu4h_jump_stubs (outside .text), and no shipped
-      binary embeds a directory path in its CodeView RSDS PDB record.
+      by default): version.dll exports only the 17 System32 forwards and
+      eu4_harmony_proxy_interface (never DllMain) with ProductName \"Harmony\"
+      and independent ProxyRevision >= 2; eu4_harmony_core.dll exports only
+      eu4_harmony_bootstrap (at the end of .text) and eu4h_jump_stubs (outside
+      .text) without importing dbghelp.dll; and no shipped binary embeds a
+      directory path in its CodeView RSDS PDB record.
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
@@ -152,7 +179,7 @@ usage:
       arguments passed through to `cargo miri test`. Requires the nightly
       toolchain with the miri and rust-src components installed.
   cargo xtask scenario
-  cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>]
+  cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>] [--exclusive]
                        [--game-dir <dir>] [--<name>.<parameter> <value>]...
   cargo xtask scenario --from-report <dir>
       Plays scenarios in the game, driven through remote control, and
@@ -166,11 +193,12 @@ usage:
       build and released after it; the report is written again as each
       scenario ends. --<name>.<parameter> changes a parameter for this run.
       --jobs <n> plays n scenarios at a time, at most the 4 test games that
-      run at once (whole and release: 4 unless given; else 1), the longest
-      first; its builds made first and set aside in the report's
-      folder; perf (run separately, not part of whole), which measures what the
-      game costs the computer, plays alone after the rest, once other games
-      have ended or 20 minutes passed.
+      run at once (release and smoke: 4 unless given; else 1), the longest
+      first; its builds made first and set aside in the report's folder;
+      perf (and any alone() scenario) acquires one continuous exclusive hold
+      after shared scenarios finish (draining other test games and blocking new
+      shared starts until done); --exclusive runs all requested scenarios
+      sequentially under one exclusive hold (incompatible with --jobs > 1).
       --from-report writes report.md again from the report.json there.
   cargo xtask profile <out> [--seconds 60] [--hz 50] [--slice <seconds>] [--wait] [--threads] [--waiting-in <functions>] [--test-game <name>]
   cargo xtask profile <out>.folded --tree [--root <frame>] [--depth 6] [--min 1]
@@ -552,8 +580,10 @@ fn main() {
         Some("game") => claim::run(rest),
         Some("release") => Args::parse(rest, &["no-workshop"], &["out", "channel"]).and_then(|a| files::release(&a)),
         Some("release-check") => Args::parse(rest, &[], &["tag", "out", "branch"]).and_then(|a| release::run(&a)),
+        Some("workshop-pack-release") => Args::parse(rest, &[], &["archive", "repo"]).and_then(|a| workshop::pack_from_release(&a)),
         Some("workshop-upload") => {
-            Args::parse(rest, &["create", "sync-page", "allow-branch"], &["channel", "note", "visibility", "game-dir"]).and_then(|a| workshop::upload(&a))
+            Args::parse(rest, &["create", "sync-page", "allow-branch", "allow-local-build"], &["channel", "note", "visibility", "game-dir"])
+                .and_then(|a| workshop::upload(&a))
         }
         Some("workshop-sync-page") => Args::parse(rest, &[], &["channel", "visibility", "game-dir"]).and_then(|a| workshop::sync_page(&a)),
         Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),

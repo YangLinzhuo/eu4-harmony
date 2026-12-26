@@ -16,7 +16,7 @@ use super::{animations, crossings, direct1, icons, marks, prepare, slides, toolt
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{GuiScene, InGameIdler};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// Shared wall-clock delta tracker used by UI window slide animations and 3D
@@ -80,6 +80,20 @@ const DISCONTINUITY_CAMERA_DT: f32 = 0.25;
 /// `0x109f240`'s `delta / dt`.
 pub(super) const DEFAULT_FIRST_CAMERA_DT: f32 = 1.0 / 60.0;
 
+/// Snapshot saved across one tentative camera step so a staged frame whose
+/// GPU presentation is skipped before `next_l1` can roll back its short
+/// sub-interval sample and credit the already-applied `dt` toward the upcoming
+/// presented frame.
+#[derive(Clone, Copy)]
+struct TentativeCameraStep {
+    prev_last_step: Option<Instant>,
+    prev_samples: [f32; CAMERA_DT_WINDOW],
+    prev_len: usize,
+    prev_next: usize,
+    prev_unpresented_dt: f32,
+    applied_dt: f32,
+}
+
 /// Smoothed wall-clock delta tracker for camera updates (`0x109bee0`) across
 /// full, L2, and L1 turns.
 ///
@@ -89,16 +103,25 @@ pub(super) const DEFAULT_FIRST_CAMERA_DT: f32 = 1.0 / 60.0;
 /// wall-clock pan speed on periodic day-boundary full frames. Gaps above 250 ms
 /// reset the window, and sub-millisecond back-to-back calls return
 /// `MIN_CAMERA_DT` without double-stepping a full frame period.
+///
+/// When a staged full or hover-L2 frame skips GPU presentation before
+/// `next_l1`, [`Self::note_unpresented`] rolls back the tentative sub-interval
+/// sample and records the already-applied `dt` in `unpresented_dt` so the
+/// next step before `Present` only advances the remaining fraction of the
+/// visual frame interval (clamped `>= MIN_CAMERA_DT` so `0x109f240` never
+/// divides by zero).
 pub(super) struct CameraClockDt {
     last_step: Option<Instant>,
     samples: [f32; CAMERA_DT_WINDOW],
     len: usize,
     next: usize,
+    unpresented_dt: f32,
+    last_tentative: Option<TentativeCameraStep>,
 }
 
 impl CameraClockDt {
     pub(super) const fn new() -> Self {
-        Self { last_step: None, samples: [0.0; CAMERA_DT_WINDOW], len: 0, next: 0 }
+        Self { last_step: None, samples: [0.0; CAMERA_DT_WINDOW], len: 0, next: 0, unpresented_dt: 0.0, last_tentative: None }
     }
 
     fn record(&mut self, raw_dt: f32) -> f32 {
@@ -112,28 +135,70 @@ impl CameraClockDt {
         (sum / self.len as f32).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
     }
 
-    pub(super) fn take_step(&mut self, now: Instant) -> Option<f32> {
+    pub(super) fn take_step(&mut self, now: Instant, likely_unpresented: bool) -> Option<f32> {
         let Some(prev) = self.last_step else {
             self.last_step = Some(now);
+            self.unpresented_dt = 0.0;
+            self.last_tentative = None;
             return None;
         };
         let raw_dt = now.saturating_duration_since(prev).as_secs_f32();
-        self.last_step = Some(now);
         if raw_dt > DISCONTINUITY_CAMERA_DT {
+            self.last_step = Some(now);
             self.len = 0;
             self.next = 0;
+            self.unpresented_dt = 0.0;
+            self.last_tentative = None;
             return None;
         }
-        if raw_dt < MIN_CAMERA_DT {
-            return Some(MIN_CAMERA_DT);
-        }
-        Some(self.record(raw_dt))
+        let prev_samples = self.samples;
+        let prev_len = self.len;
+        let prev_next = self.next;
+        let prev_unpresented_dt = self.unpresented_dt;
+        self.last_step = Some(now);
+        self.unpresented_dt = 0.0;
+        let applied = if raw_dt < MIN_CAMERA_DT {
+            MIN_CAMERA_DT
+        } else if likely_unpresented {
+            // Sub-interval turn expected to defer GPU presentation until
+            // `next_l1`: advance by the actual elapsed sub-interval without
+            // polluting the rolling-mean window so both this turn and the
+            // upcoming presented turn preserve exact 1.0x middle-mouse drag
+            // inertia (`0x109f240`: `vel = delta / dt`).
+            (raw_dt - prev_unpresented_dt).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
+        } else {
+            let smoothed_target = self.record(raw_dt);
+            (smoothed_target - prev_unpresented_dt).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
+        };
+        self.last_tentative =
+            Some(TentativeCameraStep { prev_last_step: Some(prev), prev_samples, prev_len, prev_next, prev_unpresented_dt, applied_dt: applied });
+        Some(applied)
+    }
+
+    /// Confirms that the most recent camera step was presented (or drawn
+    /// inline) so a later `note_unpresented()` can never roll back an
+    /// already-shown frame.
+    pub(super) fn confirm_presented(&mut self) {
+        self.last_tentative = None;
+    }
+
+    pub(super) fn note_unpresented(&mut self) {
+        let Some(tentative) = self.last_tentative.take() else {
+            return;
+        };
+        self.last_step = tentative.prev_last_step;
+        self.samples = tentative.prev_samples;
+        self.len = tentative.prev_len;
+        self.next = tentative.prev_next;
+        self.unpresented_dt = (tentative.prev_unpresented_dt + tentative.applied_dt).min(MAX_CAMERA_DT);
     }
 
     pub(super) fn reset(&mut self) {
         self.last_step = None;
         self.len = 0;
         self.next = 0;
+        self.unpresented_dt = 0.0;
+        self.last_tentative = None;
     }
 }
 
@@ -163,10 +228,23 @@ impl Drop for DtOverrideGuard {
 
 /// Combined RAII guard overriding camera, window-slide, and 3D animation/particle
 /// `dt` around `CInGameIdler::Update` (`0x8137c0`).
+///
+/// Resets `CAMERA_CLOCK` on drop if `CAMERA_LENGTH_HOOK` never fired during the
+/// frame (e.g. unfocused window or modal blocking camera input), preventing
+/// phantom `unpresented_dt` credits on skipped turns.
 pub(super) struct FrameDtGuards {
     _camera: DtOverrideGuard,
+    camera_consumed: &'static AtomicBool,
     _slide: DtOverrideGuard,
     _animations: animations::AnimDtGuard,
+}
+
+impl Drop for FrameDtGuards {
+    fn drop(&mut self) {
+        if !self.camera_consumed.load(Ordering::Relaxed) {
+            reset_camera_dt();
+        }
+    }
 }
 
 /// Tracks the published prepared in-game idler and GUI draw-list reuse epoch.
@@ -502,21 +580,42 @@ pub(super) fn can_reuse_gui_lists(scene: GuiScene, other_camera: bool) -> bool {
 }
 
 pub(super) fn take_camera_l1_dt(now: Instant) -> f32 {
-    CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now)).unwrap_or(DEFAULT_FIRST_CAMERA_DT)
+    CAMERA_CLOCK.with(|c| {
+        let mut clock = c.borrow_mut();
+        let dt = clock.take_step(now, false).unwrap_or(DEFAULT_FIRST_CAMERA_DT);
+        clock.confirm_presented();
+        dt
+    })
 }
 
 pub(super) fn reset_camera_dt() {
     CAMERA_CLOCK.with(|c| c.borrow_mut().reset());
 }
 
+pub(super) fn note_camera_step_unpresented() {
+    CAMERA_CLOCK.with(|c| c.borrow_mut().note_unpresented());
+}
+
+pub(super) fn confirm_camera_step_presented() {
+    CAMERA_CLOCK.with(|c| c.borrow_mut().confirm_presented());
+}
+
 /// Enters paired wall-clock `dt` overrides for camera updates, UI window
 /// slides, and 3D skeletal/particle animations around `CInGameIdler::Update`
 /// (`0x8137c0`).
-pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32, capture_for_l1: bool) -> FrameDtGuards {
+pub(super) fn enter_frame_dt_guards(
+    cam_active: &'static AtomicU32,
+    cam_value: &'static AtomicU32,
+    cam_consumed: &'static AtomicBool,
+    capture_for_l1: bool,
+    likely_unpresented: bool,
+) -> FrameDtGuards {
     let now = Instant::now();
-    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
+    cam_consumed.store(false, Ordering::Relaxed);
+    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now, likely_unpresented));
     FrameDtGuards {
         _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt),
+        camera_consumed: cam_consumed,
         _slide: slides::enter_dt_guard(now),
         _animations: animations::enter_dt_guard(now, capture_for_l1),
     }
@@ -526,7 +625,11 @@ pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &
 /// cleanly to inline drawing (returning `false`).
 pub(super) fn stage_or_fallback(m: &Memory, idler: InGameIdler, allow_stage: bool) -> bool {
     let mut subs = LiveSubs { m };
-    stage_or_fallback_with(&INDEX, &mut subs, idler, allow_stage)
+    let staged = stage_or_fallback_with(&INDEX, &mut subs, idler, allow_stage);
+    if !staged {
+        confirm_camera_step_presented();
+    }
+    staged
 }
 
 /// Runs an already-prepared draw (`0x8183b0`) on the OS main thread under
@@ -754,16 +857,16 @@ mod tests {
         let mut clock = CameraClockDt::new();
         let mut t = Instant::now();
         // First step seeds timestamp; callers use native dt (full) or DEFAULT_FIRST_CAMERA_DT (L1).
-        assert_eq!(clock.take_step(t), None);
+        assert_eq!(clock.take_step(t, false), None);
         // Zero / sub-millisecond elapsed time returns MIN_CAMERA_DT without recording into samples.
-        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
+        assert_eq!(clock.take_step(t, false), Some(MIN_CAMERA_DT));
 
         // Feed alternating 7 ms (L1) / 13 ms (Full) frames: once filled, the
         // 8-frame rolling mean holds steady at ~10 ms instead of oscillating 2x.
         let mut steady = Vec::new();
         for i in 0..16 {
             t += Duration::from_millis(if i % 2 == 0 { 13 } else { 7 });
-            let dt = clock.take_step(t).unwrap();
+            let dt = clock.take_step(t, false).unwrap();
             if i >= CAMERA_DT_WINDOW {
                 steady.push(dt);
             }
@@ -775,36 +878,146 @@ mod tests {
         // Back-to-back sub-millisecond step after a full window returns MIN_CAMERA_DT
         // instead of double-stepping a full 10 ms period.
         t += Duration::from_micros(200);
-        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
+        assert_eq!(clock.take_step(t, false), Some(MIN_CAMERA_DT));
 
         // A single 80 ms hitch is spread smoothly over the 8-frame window (~18.8 ms)
         // rather than jerking 80 ms or distorting drag velocity to 11x.
         t += Duration::from_millis(80);
-        let after_hitch = clock.take_step(t).unwrap();
+        let after_hitch = clock.take_step(t, false).unwrap();
         assert!(after_hitch > 0.015 && after_hitch < 0.025, "expected smoothed hitch dt, got {after_hitch}");
 
         // Long discontinuity (> 250 ms, e.g. alt-tab / crossing hold-back) resets
         // history and returns None instead of pushing 0.1 s into the window.
         t += Duration::from_millis(500);
-        assert_eq!(clock.take_step(t), None);
+        assert_eq!(clock.take_step(t, false), None);
         t += Duration::from_millis(7);
-        let resumed = clock.take_step(t).unwrap();
+        let resumed = clock.take_step(t, false).unwrap();
         assert!((resumed - 0.007).abs() < 0.0005, "post-discontinuity sample must start fresh, got {resumed}");
 
         // Periodic 1-in-8 heavy Full frame (20 ms + seven 7 ms L1 frames = 69 ms):
         // rolling mean conserves exact 1.0x wall time without downward bias.
         clock.reset();
-        assert_eq!(clock.take_step(t), None);
+        assert_eq!(clock.take_step(t, false), None);
         let mut cycle_sum = 0.0f32;
         for cycle in 0..2 {
             for frame in 0..CAMERA_DT_WINDOW {
                 t += Duration::from_millis(if frame == 0 { 20 } else { 7 });
-                let dt = clock.take_step(t).unwrap();
+                let dt = clock.take_step(t, false).unwrap();
                 if cycle == 1 {
                     cycle_sum += dt;
                 }
             }
         }
         assert!((cycle_sum - 0.069).abs() < 0.001, "expected exact 69 ms wall time conservation, got {cycle_sum}");
+    }
+
+    #[test]
+    fn camera_clock_unpresented_ledger_prevents_double_stepping_and_window_pollution() {
+        let mut clock = CameraClockDt::new();
+        let mut t = Instant::now();
+        assert_eq!(clock.take_step(t, false), None);
+        // `note_unpresented` on a seeded/empty tentative slot is a safe no-op.
+        clock.note_unpresented();
+
+        // Prime a steady 60 Hz (16 ms) presented cadence across all 8 window slots.
+        for _ in 0..CAMERA_DT_WINDOW {
+            t += Duration::from_millis(16);
+            let dt = clock.take_step(t, false).unwrap();
+            clock.confirm_presented();
+            assert!((dt - 0.016).abs() < 0.0005);
+        }
+
+        // Calling `note_unpresented` after `confirm_presented` does not roll back.
+        clock.note_unpresented();
+
+        // An unpresented day-boundary turn wakes 3 ms into the frame with
+        // `likely_unpresented = true`: gets the exact 3 ms sub-interval (1.0x
+        // drag velocity), and then `note_unpresented` credits 3 ms without
+        // polluting the 8-frame window.
+        let skip_dt = clock.take_step(t + Duration::from_millis(3), true).unwrap();
+        assert!((skip_dt - 0.003).abs() < 0.0005, "expected exact 3 ms sub-interval, got {skip_dt}");
+        clock.note_unpresented();
+        // Double `note_unpresented` is idempotent.
+        clock.note_unpresented();
+
+        // Next presented L1 turn arrives on cadence at +16 ms: gets the exact
+        // remaining 13 ms (1.0x drag velocity on both turns, exact 16 ms total).
+        t += Duration::from_millis(16);
+        let rem_dt = clock.take_step(t, false).unwrap();
+        clock.confirm_presented();
+        assert!((rem_dt - 0.013).abs() < 0.0005, "expected exact 13 ms remaining dt, got {rem_dt}");
+        assert!((skip_dt + rem_dt - 0.016).abs() < 0.0005);
+
+        t += Duration::from_millis(16);
+        let next_dt = clock.take_step(t, false).unwrap();
+        clock.confirm_presented();
+        assert!((next_dt - 0.016).abs() < 0.0005, "rolling window must remain unpolluted, got {next_dt}");
+
+        // Two consecutive unpresented turns (+3 ms, +7 ms) before +16 ms present:
+        // steps are 3 ms + 4 ms + 9 ms = exact 16 ms with zero multi-skip overshoot.
+        let s1 = clock.take_step(t + Duration::from_millis(3), true).unwrap();
+        clock.note_unpresented();
+        let s2 = clock.take_step(t + Duration::from_millis(7), true).unwrap();
+        clock.note_unpresented();
+        t += Duration::from_millis(16);
+        let s3 = clock.take_step(t, false).unwrap();
+        clock.confirm_presented();
+        assert!((s1 - 0.003).abs() < 0.0005, "got {s1}");
+        assert!((s2 - 0.004).abs() < 0.0005, "got {s2}");
+        assert!((s3 - 0.009).abs() < 0.0005, "got {s3}");
+        assert!((s1 + s2 + s3 - 0.016).abs() < 0.0005);
+
+        // Sub-millisecond skipped turn credits 1 ms and leaves window clean.
+        let sub = clock.take_step(t + Duration::from_micros(300), true).unwrap();
+        assert_eq!(sub, MIN_CAMERA_DT);
+        clock.note_unpresented();
+        t += Duration::from_millis(16);
+        let after_sub = clock.take_step(t, false).unwrap();
+        clock.confirm_presented();
+        assert!((after_sub - 0.015).abs() < 0.0005, "expected 15 ms after 1 ms sub-ms skip, got {after_sub}");
+
+        // Long discontinuity (> 250 ms) after an unpresented step clears credit.
+        let _ = clock.take_step(t + Duration::from_millis(3), true);
+        clock.note_unpresented();
+        t += Duration::from_millis(400);
+        assert_eq!(clock.take_step(t, false), None);
+        t += Duration::from_millis(10);
+        let post_gap = clock.take_step(t, false).unwrap();
+        assert!((post_gap - 0.010).abs() < 0.0005, "discontinuity must clear unpresented credit, got {post_gap}");
+
+        // Reset clears any pending unpresented credit cleanly.
+        let _ = clock.take_step(t + Duration::from_millis(3), true);
+        clock.note_unpresented();
+        clock.reset();
+        assert_eq!(clock.take_step(t + Duration::from_millis(10), false), None);
+        let fresh = clock.take_step(t + Duration::from_millis(26), false).unwrap();
+        assert!((fresh - 0.016).abs() < 0.0005, "reset must clear unpresented credit, got {fresh}");
+    }
+
+    #[test]
+    fn frame_dt_guards_reset_camera_clock_when_camera_hook_is_not_consumed() {
+        static ACTIVE: AtomicU32 = AtomicU32::new(0);
+        static VALUE: AtomicU32 = AtomicU32::new(0);
+        static CONSUMED: AtomicBool = AtomicBool::new(false);
+
+        reset_camera_dt();
+        // Seed the thread-local camera clock with a real consumed step.
+        {
+            let _guard = enter_frame_dt_guards(&ACTIVE, &VALUE, &CONSUMED, false, false);
+            CONSUMED.store(true, Ordering::Relaxed);
+        }
+        // An unconsumed frame (e.g. `camera_blocked` skipped `0x831192`) must
+        // reset the clock on drop so `note_camera_step_unpresented()` is a no-op
+        // instead of crediting phantom dt.
+        {
+            let _guard = enter_frame_dt_guards(&ACTIVE, &VALUE, &CONSUMED, false, true);
+        }
+        note_camera_step_unpresented();
+        CAMERA_CLOCK.with(|c| {
+            let clock = c.borrow();
+            assert!(clock.last_step.is_none());
+            assert_eq!(clock.unpresented_dt, 0.0);
+            assert!(clock.last_tentative.is_none());
+        });
     }
 }

@@ -29,13 +29,49 @@ pub enum RouteSource {
 }
 
 pub use eu4_harmony_core_native::objects::campaign::functions::ROUTE_QUERY;
+pub(super) const FIRST_LEG: GameFunction<3> = GameFunction::at(0xd51320);
+pub(super) const NEXT_LEG: GameFunction<4> = GameFunction::at(0xd4f4a0);
 pub const MOVE: usize = 0xd50340;
 pub const STOP: usize = 0xd4fcb0;
+
+pub fn march_days(m: &Memory, ctx: &Ctx, geography: &mut geography::Geography, unit: Unit, route: &[u32]) -> GResult<u32> {
+    let mut origin = unit.location(m)?.ok_or_else(|| "army has no location".to_string())?;
+    let mut total = 0u64;
+    for (index, &id) in route.iter().enumerate() {
+        let destination = Province::from_addr(geography.province_address(m, ctx, id)?).ok_or_else(|| "null province".to_string())?;
+        if destination.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?.terrain(m)? & ProvinceGeometry::LAND == 0 {
+            return fail(Status::Unavailable, "travel time requires an overland route");
+        }
+        let mut duration = 0i32;
+        let output = std::ptr::from_mut(&mut duration) as usize;
+        if index == 0 {
+            FIRST_LEG.call(m, [unit.addr(), output, destination.addr()])?;
+        } else {
+            NEXT_LEG.call(m, [unit.addr(), output, destination.addr(), origin.addr()])?;
+        }
+        if index == 0 && duration == 0 {
+            NEXT_LEG.call(m, [unit.addr(), output, destination.addr(), origin.addr()])?;
+            if duration > 0 {
+                origin = destination;
+                continue;
+            }
+        }
+        if duration <= 0 {
+            return fail(Status::Unavailable, "march duration unavailable");
+        }
+        total += duration as u64;
+        origin = destination;
+    }
+    let days = total.div_ceil(1000).max(u64::from(!route.is_empty()));
+    Ok(u32::try_from(days).map_err(|_| "march duration out of range".to_string())?)
+}
 
 /// `MOVE` and `STOP` are declared by `signals`, which observes them.
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(ROUTE_QUERY, "4c 89 4c 24 20 48 89 54 24 10 48 89 4c 24 08 55", "route query"),
+        Point::keep(FIRST_LEG, "48 89 5c 24 08 55 56 57 41 56 41 57 48 83 ec 30", "remaining time on the first march step"),
+        Point::keep(NEXT_LEG, "48 89 5c 24 18 48 89 74 24 20 57 41 56 41 57 48 83 ec 30", "time for a full march step"),
         Point::keep(TRANSPORTS, "48 8b c4 4c 89 40 18 48 89 50 10 53 55 56 57 41 54 41 55 41 56 41 57", "fleets that may carry an army"),
         Point::keep(MAY_CARRY, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 20 41 8b f0 48 8b da 48 8b f9", "fleet may take an army aboard"),
         Point::keep(SHIP_ROOM, "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 c9 48 81 ec e0 00 00 00", "regiments a ship carries"),

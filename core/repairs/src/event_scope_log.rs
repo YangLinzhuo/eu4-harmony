@@ -21,7 +21,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
-        Tag,
+        scope_fields, Tag,
     },
     Event,
 };
@@ -38,25 +38,6 @@ const WARN_DEPTH: u32 = 32;
 const MAX_WALK: u32 = 256;
 /// Maximum distinct events tracked between world resets.
 const MAX_TRACKED_EVENTS: usize = 256;
-
-/// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
-/// and `0x6f4f40` (`CEventManager::TriggerEvent`).
-mod scope_fields {
-    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const ROOT: usize = 0x10;
-    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const FROM: usize = 0x18;
-    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const PREV: usize = 0x20;
-    /// Province ID (`i32`, `0` when unset).
-    pub const PROVINCE: usize = 0x28;
-    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
-    pub const TAG: usize = 0x2c;
-    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
-    pub const OVERRIDE_TAG: usize = 0x44;
-    /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
-    pub const OVERRIDE_VALID: usize = 0x4b;
-}
 
 /// How a single scope-link chain walk (`ROOT`, `FROM`, or `PREV`) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

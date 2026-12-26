@@ -6,12 +6,12 @@
 
 | Package | Contents | Use |
 | --- | --- | --- |
-| `eu4-harmony-<version>-windows-x64.zip` | `version.dll`, `eu4-harmony/eu4_harmony_core.dll`, `eu4-harmony/eu4_harmony_crash_dumps.dll`, `eu4-harmony/fonts/*.ttf` | Extract into the game folder beside `eu4.exe` with the game closed |
+| `eu4-harmony-<version>-windows-x64.zip` | `version.dll`, `eu4-harmony/eu4_harmony_core.dll`, `eu4-harmony/fonts/*.ttf` | Extract into the game folder beside `eu4.exe` with the game closed |
 | `eu4-harmony-cli-<version>-windows-x64.zip` | `eu4-harmony.exe` | Extract wherever the command line tool is run; it finds the game through Steam or `EU4_GAME_DIR` |
 
 The packages contain no development settings, debug symbols or checksum file. Both come from the same optimized player build. The CLI is optional for players. GitHub also provides its usual source archives.
 
-A framework installed from the ZIP is updated by downloading and extracting a newer ZIP. The local core takes precedence over the Workshop core; Steam does not update that local copy. Remove `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll` and `fonts/` from the game folder's `eu4-harmony/` directory to use the subscribed Workshop core again. See the [installation instructions](../README.md#installing).
+A framework installed from the ZIP is updated by downloading and extracting a newer ZIP. The local core takes precedence over the Workshop core; Steam does not update that local copy. Remove `eu4_harmony_core.dll` and `fonts/` from the game folder's `eu4-harmony/` directory to use the subscribed Workshop core again. See the [installation instructions](../README.md#installing).
 
 ## Publishing a version
 
@@ -86,15 +86,17 @@ Do not move a version tag. A fix to source used for publication, including workf
 
 `cargo xtask release` creates the two ZIPs in `target/dist`, preserving that metadata, and also packs `target/workshop/harmony` (or `target/workshop/harmony-beta` with `--channel beta`). Use `--out <folder>` for another package folder or `--no-workshop` to skip the Workshop item. Every archive is checked for its exact file set and bytes against the player build.
 
-Workshop upload is independent of GitHub publication. For the public channel, from a clean checkout of the automatically created version tag (in a worktree or detached checkout so the main checkout can stay on `master`), build the media covers, pack the item and upload locally through the signed-in desktop Steam client:
+Workshop upload is independent of GitHub publication. For the public channel, after GitHub Actions finishes publishing the `vX.Y.Z` tag and GitHub Release, from a clean checkout of that version tag (in a worktree or detached checkout so the main checkout can stay on `master`), build the media covers, pack the exact published GitHub Release framework ZIP into `target/workshop/harmony/` (so Steam Workshop and GitHub Release ship byte-identical DLLs), and upload locally through the signed-in desktop Steam client:
 
 ```bash
 python workshop/media/build.py
-cargo xtask release
+cargo xtask workshop-pack-release
 cargo xtask workshop-upload
 ```
 
-For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no version tag is required: pack and upload any clean commit merged into `origin/master`, or any clean commit on a `release/X.Y.x` branch before tagging with `--allow-branch`, optionally passing `--note "..."`:
+`cargo xtask workshop-pack-release` verifies the checked-out `vX.Y.Z` tag, downloads the matching `eu4-harmony-X.Y.Z-windows-x64.zip` from GitHub Releases (checking its `target_commitish`, exact file set, and PE invariants; pass `--archive <path>` to use a pre-downloaded ZIP), and stamps the packed Workshop folder as coming from the GitHub Release. `cargo xtask workshop-upload` refuses local builds for the public channel unless `--allow-local-build` is passed explicitly.
+
+For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no version tag or GitHub Release is required: pack and upload any clean commit merged into `origin/master`, or any clean commit on a `release/X.Y.x` branch before tagging with `--allow-branch`, optionally passing `--note "..."`:
 
 ```bash
 python workshop/media/build.py
@@ -116,7 +118,7 @@ Harmony (`eu4-harmony`) and its two first-party companion extensions ([eu4-regio
    - In `eu4-harmony`: set `workspace.package.version = "1.0.0"`, `[workspace.metadata.harmony].codename = "Constantinople"` in `Cargo.toml`, update `Cargo.lock` and `CHANGELOG.md`, update `published_file_id` and `[featured_mods]` in `workshop/item.toml`, and update the Workshop IDs in `README*.md` and `workshop/description.*.bbcode`. Merge the version PR so GitHub publishes the `v1.0.0` tag and ZIPs.
    - In `eu4-regional-combat` and `eu4-convenience-tools`: record the new `published_file_id`, `required_public_item` (and `required_items` in `[channels.public]` of `workshop/workshop.toml`), and companion mod ID in `workshop/item.toml`, update `workshop/description.*.bbcode` and `README*.md`, and update `minimum_harmony_version` if needed.
 3. **Upload the final public packages and sync all pages with baked IDs**:
-   - In `eu4-harmony`: from a clean checkout of `v1.0.0`, rebuild media (`python workshop/media/build.py`), run `cargo xtask release`, and run `cargo xtask workshop-upload --sync-page` so `version.dll` ships with both the new public ID and the beta ID whitelisted and all 5 localized titles, BBCode descriptions, tags and showcase slides are synced automatically.
+   - In `eu4-harmony`: from a clean checkout of `v1.0.0`, rebuild media (`python workshop/media/build.py`), run `cargo xtask workshop-pack-release`, and run `cargo xtask workshop-upload --sync-page` so `version.dll` ships byte-identical to the GitHub Release with both the new public ID and the beta ID whitelisted and all 5 localized titles, BBCode descriptions, tags and showcase slides are synced automatically.
    - In both companion repositories: run `.\workshop\upload.ps1 -Channel public -SyncPage -Note "Initial public release for Harmony 1.0.0"` (which rebuilds showcase media, checks/packages `mod/`, stamps the public `descriptor.mod`, and uploads content alongside all 5 localized titles/descriptions, 3 showcase slides, tags, and Harmony's required item ID via `eu4-harmony workshop`).
 4. **Create the official collection while still Private**:
    - Create an official **EU4 Harmony Collection** containing all three public items so players can subscribe in one click.

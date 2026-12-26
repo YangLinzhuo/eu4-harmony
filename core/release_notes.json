@@ -1,6 +1,602 @@
 {
   "releases": [
     {
+      "version": "1.5.2",
+      "languages": {
+        "english": {
+          "summary": "Removed the separate crash-dump helper file to eliminate Windows Defender and antivirus false positives while keeping built-in crash reports and the optional Windows crash-dump setting working as before.",
+          "highlights": [
+            {
+              "title": "Eliminated antivirus false positives on the crash-dump file",
+              "detail": "Removed the separate crash-dump helper file and cleaned up its leftover registration automatically on startup, avoiding Windows Defender and antivirus false positives. Built-in crash logs, troubleshooting bundles, and the optional Windows crash-dump setting under Advanced continue to work as before."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Suppression du module séparé de rapport de plantage afin d'éliminer les faux positifs de Windows Defender et des antivirus, tout en conservant les journaux de plantage intégrés et l'option Windows dans les paramètres avancés.",
+          "highlights": [
+            {
+              "title": "Suppression des faux positifs sur le fichier de rapport de plantage",
+              "detail": "Le module séparé de rapport de plantage a été supprimé et son ancienne entrée est nettoyée automatiquement au démarrage, évitant les fausses alertes de Windows Defender et des antivirus. Les journaux de plantage intégrés, les archives de diagnostic et l'option Windows dans les paramètres avancés continuent de fonctionner normalement."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Die separate Absturzbericht-Datei wurde entfernt, um Fehlalarme von Windows Defender und Antivirusprogrammen zu beseitigen, während integrierte Absturzberichte und die optionale Windows-Einstellung weiterhin wie gewohnt funktionieren.",
+          "highlights": [
+            {
+              "title": "Antivirus-Fehlalarme bei der Absturzbericht-Datei beseitigt",
+              "detail": "Die separate Absturzbericht-Datei wurde entfernt und ihr früherer Eintrag wird beim Start automatisch bereinigt, sodass Windows Defender und Antivirusprogramme keine Fehlalarme mehr auslösen. Integrierte Absturzprotokolle, Diagnosepakete und die optionale Windows-Einstellung unter Erweitert funktionieren unverändert weiter."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Se eliminó el archivo auxiliar de informes de cierres para evitar falsos positivos de Windows Defender y otros antivirus, manteniendo los registros integrados y la opción de volcados de Windows en ajustes avanzados.",
+          "highlights": [
+            {
+              "title": "Sin falsos positivos en el archivo de informes de cierres",
+              "detail": "Se eliminó el archivo auxiliar independiente de informes de cierres y su registro anterior se limpia automáticamente al iniciar, evitando alertas falsas de Windows Defender y otros antivirus. Los registros de cierres integrados, los paquetes de diagnóstico y la opción de volcados de Windows en Avanzado siguen funcionando con normalidad."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "移除了独立的崩溃记录辅助文件并自动清理旧版残留项，彻底消除 Windows Defender 等杀毒软件误报，同时保持原有崩溃日志与高级设置中的系统崩溃转储选项正常工作。",
+          "highlights": [
+            {
+              "title": "消除崩溃记录文件的杀毒软件误报",
+              "detail": "移除了独立的崩溃记录辅助文件并在启动时自动清理旧版残留注册项，彻底避免触发 Windows Defender 等杀毒软件误报。游戏自带的崩溃日志、一键排障包，以及「高级」设置里的 Windows 崩溃转储选项均继续正常工作。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "移除了獨立的當機記錄輔助檔案並自動清理舊版殘留項目，徹底消除 Windows Defender 等防毒軟體誤報，同時維持原有當機日誌與進階設定中的系統當機轉儲選項正常運作。",
+          "highlights": [
+            {
+              "title": "消除當機記錄檔案的防毒軟體誤報",
+              "detail": "移除了獨立的當機記錄輔助檔案並在啟動時自動清理舊版殘留登錄項目，徹底避免觸發 Windows Defender 等防毒軟體誤報。遊戲內建的當機日誌、一鍵排障包，以及「進階」設定中的 Windows 當機轉儲選項皆維持正常運作。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "独立したクラッシュ記録補助ファイルを廃止して旧バージョンの残存登録も自動整理し、Windows Defender などの誤検知を解消しました。既存のクラッシュログや詳細設定の Windows クラッシュダンプ機能はそのまま使えます。",
+          "highlights": [
+            {
+              "title": "クラッシュ記録ファイルでのウイルス誤検知を解消",
+              "detail": "独立したクラッシュ記録補助ファイルを廃止し、旧バージョンで残っていた登録も起動時に自動整理することで Windows Defender などの誤検知を防ぎました。ゲーム標準のクラッシュログ、トラブルシューティング用アーカイブ、および詳細設定の Windows クラッシュダンプ設定は従来通り動作します。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "별도의 충돌 기록 보조 파일을 제거하고 이전 버전의 잔여 등록을 자동 정리해 Windows Defender 등 백신 오탐을 해소했으며, 기본 충돌 로그와 고급 설정의 Windows 충돌 덤프 옵션은 그대로 유지됩니다.",
+          "highlights": [
+            {
+              "title": "충돌 기록 파일의 백신 오탐 해소",
+              "detail": "별도의 충돌 기록 보조 파일을 제거하고 시작 시 이전 버전의 잔여 등록 항목을 자동으로 정리해 Windows Defender 등 백신 프로그램의 오탐을 방지했습니다. 기본 충돌 로그, 문제 해결 파일 묶음, 고급 설정의 Windows 충돌 덤프 옵션은 이전과 동일하게 작동합니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.5.1",
+      "languages": {
+        "english": {
+          "summary": "Further reduced Windows Defender and antivirus false-positive alerts on the crash-dump helper.",
+          "highlights": [
+            {
+              "title": "Further reduced antivirus false positives",
+              "detail": "Updated the crash-dump helper so Windows Defender and other antivirus programs are far less likely to flag it as a false positive, and kept it unchanged across routine Harmony updates."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Réduction supplémentaire des faux positifs de Windows Defender et des antivirus sur le module de rapport de plantage.",
+          "highlights": [
+            {
+              "title": "Moins de faux positifs antivirus",
+              "detail": "Le module de rapport de plantage a été ajusté afin de réduire fortement les fausses alertes de Windows Defender et d'autres antivirus, tout en restant inchangé lors des mises à jour courantes."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Weitere Verringerung von Fehlalarmen durch Windows Defender und andere Antivirusprogramme beim Absturzbericht-Modul.",
+          "highlights": [
+            {
+              "title": "Weniger Antivirus-Fehlalarme",
+              "detail": "Das Absturzbericht-Modul wurde angepasst, damit Windows Defender und andere Antivirusprogramme es deutlich seltener fälschlich melden, und bleibt bei regulären Updates unverändert."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Reducción adicional de falsos positivos de Windows Defender y otros antivirus en el componente de informes de cierres.",
+          "highlights": [
+            {
+              "title": "Menos falsos positivos de antivirus",
+              "detail": "Se ajustó el componente de informes de cierres para reducir notablemente las alertas falsas de Windows Defender y otros antivirus, manteniéndolo sin cambios en actualizaciones habituales."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "进一步减少崩溃记录组件触发 Windows Defender 等杀毒软件误报的情况。",
+          "highlights": [
+            {
+              "title": "进一步减少杀毒软件误报",
+              "detail": "优化了崩溃记录组件，大幅降低 Windows Defender 等杀毒软件将其误报为风险文件的概率，后续常规更新也不再重复替换它。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "進一步減少當機記錄元件觸發 Windows Defender 等防毒軟體誤報的情況。",
+          "highlights": [
+            {
+              "title": "進一步減少防毒軟體誤報",
+              "detail": "最佳化了當機記錄元件，大幅降低 Windows Defender 等防毒軟體將其誤報為風險檔案的機率，後續常規更新也不再重複替換它。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "クラッシュ記録モジュールに対する Windows Defender などの誤検知をさらに低減しました。",
+          "highlights": [
+            {
+              "title": "ウイルス対策ソフトの誤検知をさらに低減",
+              "detail": "クラッシュ記録モジュールを調整し、Windows Defender などのウイルス対策ソフトに誤検知されにくくするとともに、通常の更新ではファイルが変わらないようにしました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "충돌 기록 모듈에 대한 Windows Defender 등 백신 오탐을 추가로 줄였습니다.",
+          "highlights": [
+            {
+              "title": "백신 오탐 추가 감소",
+              "detail": "충돌 기록 모듈을 개선해 Windows Defender 등 백신 프로그램의 오탐 가능성을 크게 낮추었으며, 일반 업데이트에서는 변경되지 않도록 유지했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.5.0",
+      "languages": {
+        "english": {
+          "summary": "Smoother map panning at high speed, coexistence and in-game switching with other version.dll mods, fewer antivirus false positives, more helpful troubleshooting bundles, faster Harmony Mods, and a fix for cut-off CJK tooltip text.",
+          "highlights": [
+            {
+              "title": "Smoother map panning while time is advancing",
+              "detail": "Eliminated periodic stutters when dragging or panning the map at high speed while keeping clicks, zooming, and tooltips responsive."
+            },
+            {
+              "title": "Coexistence and in-game switching with other version.dll mods",
+              "detail": "Harmony can now share the game folder with another mod that uses version.dll, and you can switch between them from the Advanced settings page without moving files by hand."
+            },
+            {
+              "title": "Fewer antivirus false positives",
+              "detail": "Routine Harmony updates now leave version.dll untouched unless it actually needs a change, reducing Windows Defender and other antivirus false-positive alerts."
+            },
+            {
+              "title": "More helpful troubleshooting bundles",
+              "detail": "Troubleshooting bundles and startup reports now include your PC hardware details and basic CPU, GPU, memory, and disk usage summaries to help diagnose crashes and slowdowns (saved locally only, never uploaded)."
+            },
+            {
+              "title": "Faster Harmony Mods",
+              "detail": "Sped up Harmony Mods so mods built on Harmony respond noticeably faster in game."
+            },
+            {
+              "title": "Harmony fix: garbled or cut-off CJK text in institution tooltips",
+              "detail": "Fixed an issue where certain Chinese, Japanese, or Korean characters in institution spread and other tooltips could cut off the rest of the line and show garbled symbols."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Déplacement de la carte plus fluide à grande vitesse, coexistence et bascule en jeu avec d'autres mods utilisant version.dll, moins de faux positifs antivirus, archives de dépannage plus complètes, Harmony Mods plus rapides et correctif de texte CJK dans les infobulles.",
+          "highlights": [
+            {
+              "title": "Déplacement de la carte plus fluide lorsque le temps défile",
+              "detail": "Suppression des saccades périodiques lors du déplacement de la carte à grande vitesse, tout en gardant les clics, le zoom et les infobulles réactifs."
+            },
+            {
+              "title": "Coexistence et bascule en jeu avec d'autres mods utilisant version.dll",
+              "detail": "Harmony peut désormais partager le dossier du jeu avec un autre mod utilisant version.dll, et vous pouvez passer de l'un à l'autre depuis les paramètres Avancés sans déplacer de fichiers manuellement."
+            },
+            {
+              "title": "Moins de faux positifs antivirus",
+              "detail": "Les mises à jour courantes d'Harmony ne remplacent plus version.dll tant qu'aucun changement n'est nécessaire, réduisant les fausses alertes de Windows Defender et d'autres antivirus."
+            },
+            {
+              "title": "Archives de dépannage plus complètes",
+              "detail": "Les archives de dépannage et rapports de démarrage incluent désormais la configuration de votre PC ainsi qu'un résumé d'utilisation CPU, GPU, mémoire et disque pour faciliter l'analyse des plantages et ralentissements (enregistrés uniquement en local, jamais envoyés)."
+            },
+            {
+              "title": "Harmony Mods plus rapides",
+              "detail": "Accélération des Harmony Mods pour une réponse nettement plus rapide en jeu."
+            },
+            {
+              "title": "Correctif Harmony : texte CJK coupé ou corrompu dans les infobulles d'institutions",
+              "detail": "Correction d'un problème où certains caractères chinois, japonais ou coréens dans les infobulles de propagation des institutions pouvaient couper la fin de la ligne et afficher des symboles erronés."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Flüssigeres Kartenverschieben bei hoher Geschwindigkeit, Koexistenz und Umschalten im Spiel mit anderen version.dll-Mods, weniger Antivirus-Fehlalarme, hilfreichere Fehlerdiagnosepakete, schnellere Harmony-Mods und eine Korrektur für abgeschnittene CJK-Tooltips.",
+          "highlights": [
+            {
+              "title": "Flüssigeres Kartenverschieben bei laufender Zeit",
+              "detail": "Periodische Ruckler beim Ziehen oder Verschieben der Karte auf hoher Geschwindigkeit wurden beseitigt, während Klicks, Zoomen und Tooltips reaktionsschnell bleiben."
+            },
+            {
+              "title": "Koexistenz und Umschalten im Spiel mit anderen version.dll-Mods",
+              "detail": "Harmony kann sich den Spielordner nun mit einer weiteren Mod teilen, die version.dll nutzt, und du kannst direkt in den erweiterten Einstellungen zwischen beiden umschalten, ohne Dateien manuell zu verschieben."
+            },
+            {
+              "title": "Weniger Antivirus-Fehlalarme",
+              "detail": "Reguläre Harmony-Updates lassen version.dll künftig unverändert, solange dort keine Änderung nötig ist, was Fehlalarme von Windows Defender und anderen Antivirusprogrammen verringert."
+            },
+            {
+              "title": "Hilfreichere Fehlerdiagnosepakete",
+              "detail": "Fehlerdiagnosepakete und Startberichte enthalten nun deine PC-Hardwareangaben sowie eine grundlegende Übersicht der CPU-, GPU-, Speicher- und Datenträgerauslastung zur leichteren Ursachensuche bei Abstürzen und Rucklern (nur lokal gespeichert, niemals hochgeladen)."
+            },
+            {
+              "title": "Schnellere Harmony-Mods",
+              "detail": "Harmony-Mods wurden beschleunigt, sodass auf Harmony aufbauende Mods im Spiel spürbar schneller reagieren."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: abgeschnittener oder fehlerhafter CJK-Text in Institutions-Tooltips",
+              "detail": "Ein Problem wurde behoben, bei dem bestimmte chinesische, japanische oder koreanische Zeichen in Tooltips zur Institutionsverbreitung den Rest der Zeile abschneiden und fehlerhafte Zeichen anzeigen konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Desplazamiento del mapa más fluido a alta velocidad, convivencia y cambio en el juego con otros mods que usan version.dll, menos falsos positivos de antivirus, paquetes de diagnóstico más útiles, Harmony Mods más rápidos y corrección de texto CJK cortado en descripciones.",
+          "highlights": [
+            {
+              "title": "Desplazamiento del mapa más fluido con el tiempo en marcha",
+              "detail": "Se eliminaron los tirones periódicos al arrastrar o mover el mapa a alta velocidad, manteniendo los clics, el zoom y las descripciones ágiles."
+            },
+            {
+              "title": "Convivencia y cambio en el juego con otros mods que usan version.dll",
+              "detail": "Harmony ahora puede compartir la carpeta del juego con otro mod que utilice version.dll, y puedes alternar entre ambos desde los ajustes Avanzados sin mover archivos manualmente."
+            },
+            {
+              "title": "Menos falsos positivos de antivirus",
+              "detail": "Las actualizaciones habituales de Harmony ya no reemplazan version.dll a menos que necesite cambios reales, reduciendo las alertas falsas de Windows Defender y otros antivirus."
+            },
+            {
+              "title": "Paquetes de diagnóstico más útiles",
+              "detail": "Los paquetes de diagnóstico e informes de inicio incluyen ahora la configuración de tu PC y un resumen básico del uso de CPU, GPU, memoria y disco para ayudar a localizar cierres y ralentizaciones (guardados solo en local, nunca se suben)."
+            },
+            {
+              "title": "Harmony Mods más rápidos",
+              "detail": "Se aceleró el funcionamiento de los Harmony Mods para que respondan con mayor rapidez durante la partida."
+            },
+            {
+              "title": "Corrección de Harmony: texto CJK cortado o corrupto en descripciones de instituciones",
+              "detail": "Se corrigió un problema por el que ciertos caracteres chinos, japoneses o coreanos en las descripciones de propagación de instituciones podían cortar el resto de la línea y mostrar símbolos erróneos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "高速推进时拖动地图更流畅，支持与其他使用 version.dll 的模组共存并一键切换，进一步减少杀毒软件误报，排错包信息更完整，和鸣扩展运行更流畅，并修复思潮传播等提示文字出现截断或乱码的问题。",
+          "highlights": [
+            {
+              "title": "高速推进时拖动地图更流畅",
+              "detail": "消除了游戏加速运行时拖动或平移地图的周期性顿挫，同时保持点击、缩放和悬停提示的跟手响应。"
+            },
+            {
+              "title": "支持与其他使用 version.dll 的模组共存并一键切换",
+              "detail": "现在和鸣可以与游戏目录里其他同样使用 version.dll 的模组共存，直接在「高级」设置页就能切换，无需手动挪动文件。"
+            },
+            {
+              "title": "进一步减少杀毒软件误报",
+              "detail": "常规版本更新不再反复替换游戏目录中的 version.dll，大幅减少 Windows Defender 等杀毒软件的误报提示。"
+            },
+            {
+              "title": "排错包信息更完整",
+              "detail": "生成的排错包和启动报告现会附带电脑配置以及运行时的 CPU、显卡、内存和磁盘占用情况，方便定位闪退和卡顿原因（仅保存在本地，绝不联网上传）。"
+            },
+            {
+              "title": "和鸣扩展运行更流畅",
+              "detail": "降低了和鸣扩展运行时的性能开销，使用和鸣扩展时响应更快。"
+            },
+            {
+              "title": "和鸣修复：思潮传播等提示文字出现截断或乱码",
+              "detail": "修复了一个问题，曾导致思潮传播等提示框中的部分中日韩文字（如「口」「圣」「士」）后半行丢失并显示为乱码。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "高速推進時拖曳地圖更流暢，支援與其他使用 version.dll 的模組共存並一鍵切換，進一步減少防毒軟體誤報，排錯包資訊更完整，和鳴擴充執行更流暢，並修復思潮傳播等提示文字出現截斷或亂碼的問題。",
+          "highlights": [
+            {
+              "title": "高速推進時拖曳地圖更流暢",
+              "detail": "消除了遊戲加速執行時拖曳或平移地圖的週期性頓挫，同時保持點擊、縮放與懸停提示的跟手回應。"
+            },
+            {
+              "title": "支援與其他使用 version.dll 的模組共存並一鍵切換",
+              "detail": "現在和鳴可以與遊戲目錄裡其他同樣使用 version.dll 的模組共存，直接在「進階」設定頁就能切換，無需手動搬移檔案。"
+            },
+            {
+              "title": "進一步減少防毒軟體誤報",
+              "detail": "常規版本更新不再反覆替換遊戲目錄中的 version.dll，大幅減少 Windows Defender 等防毒軟體的誤報提示。"
+            },
+            {
+              "title": "排錯包資訊更完整",
+              "detail": "產生的排錯包與啟動報告現會附帶電腦配備以及執行時的 CPU、顯示卡、記憶體與磁碟使用情況，方便定位閃退與卡頓原因（僅保存在本機，絕不連網上傳）。"
+            },
+            {
+              "title": "和鳴擴充執行更流暢",
+              "detail": "降低了和鳴擴充執行時的效能開銷，使用和鳴擴充時回應更快。"
+            },
+            {
+              "title": "和鳴修復：思潮傳播等提示文字出現截斷或亂碼",
+              "detail": "修復了一個問題，曾導致思潮傳播等提示框中的部分中日韓文字（如「口」「聖」「士」）後半行遺失並顯示為亂碼。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "高速進行中のマップ移動をより滑らかにし、他の version.dll を使う Mod との共存・ゲーム内切替に対応、ウイルス対策ソフトの誤検知低減、トラブルシューティング情報の充実、Harmony Mod の高速化、制度ツールチップの文字化け修正を行いました。",
+          "highlights": [
+            {
+              "title": "時間進行中のマップ移動をより滑らかに",
+              "detail": "高速進行中にマップをドラッグ・移動した際の周期的な引っかかりを解消し、クリックやズーム、ツールチップの応答性を維持しました。"
+            },
+            {
+              "title": "他の version.dll を使う Mod との共存・ゲーム内切替",
+              "detail": "version.dll を使う別の Mod と同じゲームフォルダ内で共存できるようになり、手動でファイルを動かさずに「詳細」設定画面から切り替えられます。"
+            },
+            {
+              "title": "ウイルス対策ソフトの誤検知をさらに低減",
+              "detail": "通常の更新では必要がない限り version.dll を書き換えなくなり、Windows Defender などの誤検知を減らしました。"
+            },
+            {
+              "title": "トラブルシューティング情報をより詳しく",
+              "detail": "トラブルシューティング ZIP と起動レポートに PC の構成や CPU・GPU・メモリ・ディスクの使用状況サマリーを含め、クラッシュや処理落ちの原因を調べやすくしました（ローカル保存のみで外部には送信されません）。"
+            },
+            {
+              "title": "Harmony Mod の動作をより軽快に",
+              "detail": "Harmony Mod の処理負荷を減らし、ゲーム内での応答をより速くしました。"
+            },
+            {
+              "title": "Harmony 修正：制度ツールチップで日中韓文字が途切れる・文字化けする問題",
+              "detail": "制度伝播などのツールチップで特定の日中韓文字があると、行の後半が途切れて文字化けが表示されていた問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "고속 진행 중 지도 이동을 더 부드럽게 개선하고, version.dll을 사용하는 다른 모드와의 공존 및 게임 내 전환, 백신 오탐 감소, 더욱 유용한 문제 해결 번들, Harmony 모드 속도 향상, 시대관 툴팁의 한중일 문자 잘림·깨짐 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "시간 진행 중 더 부드러워진 지도 이동",
+              "detail": "고속 진행 중 지도를 드래그하거나 이동할 때 생기던 주기적인 끊김을 없애면서 클릭, 확대/축소, 툴팁 반응성을 유지했습니다."
+            },
+            {
+              "title": "version.dll을 사용하는 다른 모드와 공존 및 게임 내 전환",
+              "detail": "version.dll을 사용하는 다른 모드와 게임 폴더를 함께 쓸 수 있으며, 파일을 직접 옮기지 않고 고급 설정 화면에서 바로 전환할 수 있습니다."
+            },
+            {
+              "title": "백신 오탐 추가 감소",
+              "detail": "일반 업데이트에서는 꼭 필요한 경우가 아니면 version.dll을 교체하지 않아 Windows Defender 등 백신 프로그램의 오탐을 줄였습니다."
+            },
+            {
+              "title": "더 유용해진 문제 해결 번들",
+              "detail": "문제 해결 번들과 시작 보고서에 PC 사양과 기본적인 CPU·GPU·메모리·디스크 사용량 요약이 포함되어 충돌과 속도 저하 원인을 파악하기 쉬워졌습니다(로컬에만 저장되며 외부로 전송되지 않습니다)."
+            },
+            {
+              "title": "더 빨라진 Harmony 모드",
+              "detail": "Harmony 모드의 실행 부담을 줄여 게임 내 반응 속도를 눈에 띄게 높였습니다."
+            },
+            {
+              "title": "Harmony 수정: 시대관 툴팁의 한중일 문자 잘림 및 깨짐",
+              "detail": "시대관 전파 등 툴팁에서 일부 한중일 문자가 있으면 뒷부분이 잘리고 깨진 기호가 표시되던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.4.2",
+      "languages": {
+        "english": {
+          "summary": "Smoother high-polling-rate mouse handling, two base-game crash fixes for monument checks and unit movement, a fix for event/button text showing ?, and reduced main-menu and minimap frame overhead.",
+          "highlights": [
+            {
+              "title": "Smoother response with high-polling-rate mice",
+              "detail": "Reduced UI overhead during rapid mouse movement and tooltip hover checks, keeping pointer movement and screen updates smoother."
+            },
+            {
+              "title": "Base-game fix: crash in monument construction checks with large mods",
+              "detail": "Fixed a base-game issue where mods adding many monuments could crash when checking monument construction conditions."
+            },
+            {
+              "title": "Base-game fix: crash when units move between provinces with overlapping positions",
+              "detail": "Fixed a base-game issue where units moving between two adjacent provinces with identical unit or port coordinates could crash the game."
+            },
+            {
+              "title": "Harmony fix: event options or button labels permanently showing ?",
+              "detail": "Fixed an issue where event options and button text could permanently render as ? when a font page ran out of room."
+            },
+            {
+              "title": "Harmony fix: extra overhead on the main menu and during high-speed minimap redraws",
+              "detail": "Fixed an issue where the main menu and high-speed minimap updates repeatedly committed and released memory, adding unnecessary frame overhead."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Mouvements plus fluides avec les souris à taux d'interrogation élevé, deux correctifs de plantages du jeu de base (monuments et déplacements d'unités), correction des ? sur les boutons et réduction de la charge du menu principal et de la minicarte.",
+          "highlights": [
+            {
+              "title": "Réponse plus fluide avec les souris à taux d'interrogation élevé",
+              "detail": "Réduction du coût de l'interface lors des déplacements rapides de la souris et du survol d'infobulles, rendant le pointeur et l'affichage plus fluides."
+            },
+            {
+              "title": "Correctif du jeu de base : plantage lors de la vérification de construction de monuments avec de gros mods",
+              "detail": "Correction d'un problème du jeu de base où les mods ajoutant de nombreux monuments pouvaient provoquer un plantage lors de la vérification des conditions de construction de monuments."
+            },
+            {
+              "title": "Correctif du jeu de base : plantage lors du déplacement d'unités entre provinces aux coordonnées superposées",
+              "detail": "Correction d'un problème du jeu de base où le déplacement d'unités entre deux provinces adjacentes partageant les mêmes coordonnées d'unité ou de port pouvait faire planter le jeu."
+            },
+            {
+              "title": "Correctif Harmony : options d'événements ou boutons affichant durablement ?",
+              "detail": "Correction d'un problème où le texte des options d'événements et des boutons pouvait rester affiché sous forme de ? lorsqu'une page de police manquait d'espace."
+            },
+            {
+              "title": "Correctif Harmony : charge inutile dans le menu principal et lors des redessins rapides de la minicarte",
+              "detail": "Correction d'un problème où le menu principal et la minicarte à grande vitesse allouaient et libéraient sans cesse de la mémoire, ajoutant une charge inutile par image."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Flüssigere Reaktion bei Mäusen mit hoher Abfragerate, zwei Absturzbehebungen im Hauptspiel für Monument-Prüfungen und Einheitenbewegungen, Behebung von ? auf Schaltflächen sowie geringere Last im Hauptmenü und auf der Minikarte.",
+          "highlights": [
+            {
+              "title": "Flüssigere Reaktion bei Mäusen mit hoher Abfragerate",
+              "detail": "Der Oberflächenaufwand bei schnellen Mausbewegungen und Tooltip-Prüfungen wurde verringert, sodass Mauszeiger und Bildaufbau flüssiger bleiben."
+            },
+            {
+              "title": "Hauptspiel-Fehlerbehebung: Absturz bei Monument-Bauprüfungen mit großen Mods",
+              "detail": "Ein Problem des Hauptspiels wurde behoben, bei dem Mods mit vielen zusätzlichen Monumenten beim Prüfen von Monument-Baubedingungen abstürzen konnten."
+            },
+            {
+              "title": "Hauptspiel-Fehlerbehebung: Absturz bei Einheitenbewegungen zwischen Provinzen mit überlappenden Positionen",
+              "detail": "Ein Problem des Hauptspiels wurde behoben, bei dem Bewegungen von Einheiten zwischen zwei angrenzenden Provinzen mit identischen Einheiten- oder Hafenkoordinaten zum Absturz führen konnten."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: Ereignisoptionen oder Schaltflächen zeigen dauerhaft ?",
+              "detail": "Ein Problem wurde behoben, bei dem Texte auf Ereignisoptionen und Schaltflächen dauerhaft als ? dargestellt werden konnten, wenn eine Schriftseite voll war."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: Zusätzliche Last im Hauptmenü und beim schnellen Neuzeichnen der Minikarte",
+              "detail": "Ein Problem wurde behoben, bei dem das Hauptmenü und schnelle Minikarten-Aktualisierungen wiederholt Speicher anforderten und freigaben, was unnötige Bildlast verursachte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Respuesta más fluida con ratones de alta tasa de sondeo, dos correcciones de cierres del juego base en comprobaciones de monumentos y movimiento de unidades, corrección de ? en botones y menor carga en el menú principal y el minimapa.",
+          "highlights": [
+            {
+              "title": "Respuesta más fluida con ratones de alta tasa de sondeo",
+              "detail": "Se redujo el coste de la interfaz durante movimientos rápidos del ratón y comprobaciones al pasar el cursor, manteniendo el puntero y la pantalla más fluidos."
+            },
+            {
+              "title": "Corrección del juego base: cierre inesperado al comprobar construcciones de monumentos con mods grandes",
+              "detail": "Se corrigió un problema del juego base por el que los mods que añadían muchos monumentos podían cerrar el juego al comprobar condiciones de construcción de monumentos."
+            },
+            {
+              "title": "Corrección del juego base: cierre al mover unidades entre provincias con posiciones superpuestas",
+              "detail": "Se corrigió un problema del juego base por el que mover unidades entre dos provincias adyacentes con coordenadas de unidad o puerto idénticas podía provocar un cierre inesperado."
+            },
+            {
+              "title": "Corrección de Harmony: opciones de eventos o botones mostrando ? de forma permanente",
+              "detail": "Se corrigió un problema por el que el texto de opciones de eventos y botones podía quedar renderizado permanentemente como ? cuando se llenaba una página de fuente."
+            },
+            {
+              "title": "Corrección de Harmony: carga adicional en el menú principal y al redibujar el minimapa a gran velocidad",
+              "detail": "Se corrigió un problema por el que el menú principal y las actualizaciones rápidas del minimapa reservaban y liberaban memoria repetidamente, añadiendo carga innecesaria."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "优化高回报率鼠标移动跟手度，修复两处游戏本体闪退（多奇观 Mod 建造检查与相邻省份坐标重合部队移动），修复事件按钮文字偶现「?」，并消除主菜单与小地图频繁刷新带来的额外内存开销。",
+          "highlights": [
+            {
+              "title": "高回报率鼠标移动更跟手",
+              "detail": "降低了快速移动鼠标及悬停查看提示时的界面开销，高回报率鼠标操作与画面切换更流畅。"
+            },
+            {
+              "title": "游戏本体修复：多奇观 Mod 中检查建造条件时闪退",
+              "detail": "修复了游戏本体的一个问题，曾导致包含大量奇观的 Mod 在检查奇观建造条件时可能引发闪退。"
+            },
+            {
+              "title": "游戏本体修复：相邻省份坐标重合时部队移动闪退",
+              "detail": "修复了游戏本体的一个问题，曾导致部分 Mod 中相邻省份的部队或港口坐标重合时，部队移动会引发闪退。"
+            },
+            {
+              "title": "和鸣修复：事件选项或按钮文字偶现「?」",
+              "detail": "修复了一个问题，曾导致字库页已满时，事件选项或按钮文字未能及时扩容而永久显示为「?」。"
+            },
+            {
+              "title": "和鸣修复：主菜单与高速推进时小地图刷新的额外开销",
+              "detail": "修复了一个问题，曾导致主菜单界面及高速推进重绘小地图时频繁向系统申请和释放内存，带来额外开销。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "最佳化高回報率滑鼠移動跟手度，修復兩處遊戲本體閃退（多奇觀 Mod 建造檢查與相鄰省份座標重合部隊移動），修復事件按鈕文字偶現「?」，並消除主選單與小地圖頻繁重新整理帶來的額外記憶體開銷。",
+          "highlights": [
+            {
+              "title": "高回報率滑鼠移動更跟手",
+              "detail": "降低了快速移動滑鼠及懸停檢視提示時的介面開銷，高回報率滑鼠操作與畫面切換更流暢。"
+            },
+            {
+              "title": "遊戲本體修復：多奇觀 Mod 中檢查建造條件時閃退",
+              "detail": "修復了遊戲本體的一個問題，曾導致包含大量奇觀的 Mod 在檢查奇觀建造條件時可能引發閃退。"
+            },
+            {
+              "title": "遊戲本體修復：相鄰省份座標重合時部隊移動閃退",
+              "detail": "修復了遊戲本體的一個問題，曾導致部分 Mod 中相鄰省份的部隊或港口座標重合時，部隊移動會引發閃退。"
+            },
+            {
+              "title": "和鳴修復：事件選項或按鈕文字偶現「?」",
+              "detail": "修復了一個問題，曾導致字庫頁已滿時，事件選項或按鈕文字未能及時擴容而永久顯示為「?」。"
+            },
+            {
+              "title": "和鳴修復：主選單與高速推進時小地圖重新整理的額外開銷",
+              "detail": "修復了一個問題，曾導致主選單介面及高速推進重繪小地圖時頻繁向系統申請和釋放記憶體，帶來額外開銷。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "高ポーリングレートマウスでの操作応答性を改善し、大規模 Mod のモニュメント判定や部隊移動時の本体クラッシュ 2 件、イベントボタンの「?」表示、メインメニューおよびミニマップ描画時の不要な負荷を修正しました。",
+          "highlights": [
+            {
+              "title": "高ポーリングレートマウスでの操作をより滑らかに",
+              "detail": "マウスを素早く動かした際やツールチップ確認時の UI 負荷を軽減し、カーソル操作や画面更新をより滑らかにしました。"
+            },
+            {
+              "title": "ゲーム本体修正：大規模 Mod でのモニュメント建設判定によるクラッシュ",
+              "detail": "多数のモニュメントを追加する Mod で建設条件を判定した際にクラッシュすることがあったゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "ゲーム本体修正：隣接州の座標重複時に部隊移動でクラッシュ",
+              "detail": "隣接する 2 州の部隊座標または港座標が重なっている場合に部隊が移動するとクラッシュしていたゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "Harmony 修正：イベント選択肢やボタン文字が「?」のままになる問題",
+              "detail": "フォントページの空き容量が不足した際、イベント選択肢やボタンの文字列が拡張されず「?」のまま描画されてしまう問題を修正しました。"
+            },
+            {
+              "title": "Harmony 修正：メインメニューおよび高速進行時のミニマップ再描画負荷",
+              "detail": "メインメニューや高速進行中のミニマップ再描画でメモリの確保と解放が頻繁に発生し、不要な負荷がかかっていた問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "고폴링레이트 마우스 반응성을 개선하고, 대형 모드의 기념물 조건 검사 및 부대 이동 시 발생하던 게임 본체 충돌 2건, 이벤트 버튼의 ? 표시 문제, 메인 메뉴와 미니맵 갱신의 불필요한 부하를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "고폴링레이트 마우스 움직임 반응성 개선",
+              "detail": "빠른 마우스 이동과 툴팁 확인 시의 UI 부하를 줄여 포인터 조작과 화면 갱신이 더욱 부드러워졌습니다."
+            },
+            {
+              "title": "게임 본체 수정: 대형 모드의 기념물 건설 조건 검사 시 충돌",
+              "detail": "기념물을 다수 추가하는 모드에서 기념물 건설 조건을 검사할 때 충돌할 수 있던 게임 본체 문제를 수정했습니다."
+            },
+            {
+              "title": "게임 본체 수정: 인접 지역 좌표 중복 시 부대 이동 중 충돌",
+              "detail": "인접한 두 지역의 부대 또는 항구 좌표가 겹칠 때 부대가 이동하면 게임이 충돌하던 게임 본체 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 이벤트 선택지나 버튼 글자가 영구적으로 ?로 표시됨",
+              "detail": "글꼴 페이지 공간이 부족할 때 이벤트 선택지나 버튼 텍스트가 제때 확장되지 않아 영구적으로 ?로 표시되던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 메인 메뉴 및 고속 진행 시 미니맵 재그리기 부하",
+              "detail": "메인 메뉴와 고속 진행 중 미니맵을 자주 다시 그릴 때 메모리를 반복 할당·해제해 불필요한 프레임 부하가 생기던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.4.1",
       "languages": {
         "english": {

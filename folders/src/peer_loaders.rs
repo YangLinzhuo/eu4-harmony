@@ -83,7 +83,7 @@ pub fn backup_filename(product_name: &str) -> Option<String> {
 }
 
 /// Whether `path` is a regular file (not a directory, symlink, or reparse point).
-fn is_plain_file(path: &Path) -> bool {
+pub fn is_plain_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else { return false };
     #[cfg(windows)]
     let reparse = {
@@ -166,10 +166,10 @@ fn query_string(api: &VersionApi, block: &[u32], sub_block: &str) -> Option<Stri
     (!value.is_empty()).then(|| value.to_string())
 }
 
-/// Reads the trimmed `ProductName` from `path`'s Windows `VS_VERSION_INFO`
-/// resource, checking every declared `\VarFileInfo\Translation` table first and
-/// falling back to English-US Unicode (`040904B0`).
-pub fn read_product_name(path: &Path) -> Option<String> {
+/// Reads the trimmed `StringFileInfo` entry `key` from `path`'s Windows
+/// `VS_VERSION_INFO` resource, checking every declared `\VarFileInfo\Translation`
+/// table first and falling back to English-US Unicode (`040904B0`).
+pub fn read_version_string(path: &Path, key: &str) -> Option<String> {
     if !is_plain_file(path) {
         return None;
     }
@@ -202,14 +202,27 @@ pub fn read_product_name(path: &Path) -> Option<String> {
     {
         let pairs = unsafe { std::slice::from_raw_parts(tr_ptr.cast::<u16>(), (tr_bytes as usize) / 2) };
         for chunk in pairs.chunks_exact(2) {
-            let sub = format!(r"\StringFileInfo\{:04X}{:04X}\ProductName", chunk[0], chunk[1]);
-            if let Some(name) = query_string(api, &block, &sub) {
-                return Some(name);
+            let sub = format!(r"\StringFileInfo\{:04X}{:04X}\{key}", chunk[0], chunk[1]);
+            if let Some(value) = query_string(api, &block, &sub) {
+                return Some(value);
             }
         }
     }
 
-    query_string(api, &block, r"\StringFileInfo\040904B0\ProductName")
+    query_string(api, &block, &format!(r"\StringFileInfo\040904B0\{key}"))
+}
+
+/// Reads the trimmed `ProductName` from `path`'s Windows `VS_VERSION_INFO`
+/// resource.
+pub fn read_product_name(path: &Path) -> Option<String> {
+    read_version_string(path, "ProductName")
+}
+
+/// Reads Harmony's independent `ProxyRevision` integer from `path`'s Windows
+/// `VS_VERSION_INFO` resource. Older Harmony proxies (1.4.2 and earlier) omit
+/// this entry and return `None` (treated as revision `0` during sync).
+pub fn read_proxy_revision(path: &Path) -> Option<u32> {
+    read_version_string(path, "ProxyRevision")?.parse::<u32>().ok()
 }
 
 /// Returns whether `path` belongs to Harmony, checking either its Windows
@@ -439,6 +452,9 @@ mod tests {
         fs::write(&plain, b"not a PE file").unwrap();
         assert_eq!(read_product_name(&plain), None);
         assert_eq!(read_product_name(&root.join("missing.dll")), None);
+        assert!(read_version_string(&system_version_dll(), "FileVersion").is_some());
+        assert_eq!(read_proxy_revision(&system_version_dll()), None);
+        assert_eq!(read_proxy_revision(&plain), None);
         let _ = fs::remove_dir_all(root);
     }
 

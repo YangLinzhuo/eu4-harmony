@@ -20,14 +20,7 @@ const POLICIES: usize = 0x10;
 const KEY: usize = 0x158;
 const CATEGORY: usize = 0x178;
 const POTENTIAL: usize = 0x180;
-/// The country's active policies: three game arrays, one for each category,
-/// 0x30 bytes apart from `+0x10`, of active policies, each with its policy at
-/// `+0x10`.
-const ACTIVE: usize = 0x140;
-const ACTIVE_LISTS: usize = 0x10;
-const ACTIVE_STRIDE: usize = 0x30;
-const ACTIVE_POLICY: usize = 0x10;
-/// `(country + ACTIVE, policy, reasons) -> bool`: whether the country may
+/// `(country + Country::ACTIVE_POLICIES, policy, reasons) -> bool`: whether the country may
 /// enable the policy, writing why not into the `std::string` reasons.
 const CHECK: GameFunction<3> = GameFunction::at(0x958e10);
 
@@ -39,11 +32,11 @@ pub fn points() -> Vec<Point> {
         Point::keep(CHECK, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 54", "policy check"),
         // The enable command's check: the active policies of the country
         // named, the policy found by its key.
-        Point::keep(0x48b340usize, "48 81 c1 40 01 00 00 48 8b d0 e8", "policy command check").uses(&[ACTIVE]),
+        Point::keep(0x48b340usize, "48 81 c1 40 01 00 00 48 8b d0 e8", "policy command check").uses(&[Country::ACTIVE_POLICIES]),
         // The active policies' writer: three arrays from `+0x10`, and each
         // active policy's policy and key.
-        Point::keep(0x4209fbusize, "4c 8d 71 10 41 bf 03 00 00 00 49 63 6e 0c", "active policies").uses(&[ACTIVE_LISTS]),
-        Point::keep(0x95870fusize, "48 8b 59 10", "active policy").uses(&[ACTIVE_POLICY]),
+        Point::keep(0x4209fbusize, "4c 8d 71 10 41 bf 03 00 00 00 49 63 6e 0c", "active policies").uses(&[Country::POLICY_LISTS]),
+        Point::keep(0x95870fusize, "48 8b 59 10", "active policy").uses(&[Country::POLICY_DEFINITION]),
         Point::keep(0x958721usize, "48 81 c3 58 01 00 00", "policy key").uses(&[KEY]),
     ]
 }
@@ -59,8 +52,8 @@ fn database(m: &Memory) -> GResult<usize> {
 fn active(m: &Memory, country: Country) -> GResult<Vec<usize>> {
     let mut active = Vec::new();
     for list in 0..3 {
-        for item in containers::array(m, country.addr() + ACTIVE + ACTIVE_LISTS + list * ACTIVE_STRIDE - containers::ARRAY_DATA, containers::MOST)? {
-            active.push(m.ptr(item + ACTIVE_POLICY)?);
+        for item in containers::array(m, country.addr() + Country::ACTIVE_POLICIES + Country::POLICY_LISTS + list * Country::POLICY_STRIDE - containers::ARRAY_DATA, containers::MOST)? {
+            active.push(m.ptr(item + Country::POLICY_DEFINITION)?);
         }
     }
     Ok(active)
@@ -77,7 +70,7 @@ fn category(category: u32) -> &'static str {
 /// Whether the player can enable `policy`, and why not, as the game's check
 /// writes it.
 fn choice(m: &Memory, country: Country, policy: usize) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country.addr() + ACTIVE, policy, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country.addr() + Country::ACTIVE_POLICIES, policy, reasons])?))?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
@@ -166,10 +159,10 @@ mod tests {
         let (spy, land) = (Object::new(KEY + 0x20).string(KEY, "spy_act"), Object::new(KEY + 0x20).string(KEY, "land_act"));
         let database = Object::new(POLICIES + 0x10).vector(POLICIES, &[spy.at() as u64, land.at() as u64]);
         image.u64(DATABASE, database.at() as u64);
-        let enabled = Object::new(ACTIVE_POLICY + 8).u64(ACTIVE_POLICY, spy.at() as u64);
-        let country = Object::country(fra, ACTIVE + ACTIVE_LISTS + 3 * ACTIVE_STRIDE)
-            .vector(ACTIVE + ACTIVE_LISTS, &[enabled.at() as u64])
-            .i32(ACTIVE + ACTIVE_LISTS - containers::ARRAY_DATA + containers::ARRAY_COUNT, 1);
+        let enabled = Object::new(Country::POLICY_DEFINITION + 8).u64(Country::POLICY_DEFINITION, spy.at() as u64);
+        let country = Object::country(fra, Country::ACTIVE_POLICIES + Country::POLICY_LISTS + 3 * Country::POLICY_STRIDE)
+            .vector(Country::ACTIVE_POLICIES + Country::POLICY_LISTS, &[enabled.at() as u64])
+            .i32(Country::ACTIVE_POLICIES + Country::POLICY_LISTS - containers::ARRAY_DATA + containers::ARRAY_COUNT, 1);
         let countries = Object::countries(&[&country]);
         let result = disable(buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player)), args::Disable { policy: key.into() });
         drop((spy, land, database, enabled, country, countries, image));

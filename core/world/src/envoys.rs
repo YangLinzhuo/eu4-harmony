@@ -171,6 +171,16 @@ pub mod checks {
     }
 }
 
+pub const MISSION: usize = 0x10;
+
+pub const MISSION_NODE: usize = 0x80;
+
+pub const ENTRIES: usize = 0x18;
+
+pub const ENTRY_SIZE: usize = 0xc0;
+
+pub const HAS_MERCHANT: usize = 0xae;
+
 #[cfg(test)]
 mod tests {
     #[test]

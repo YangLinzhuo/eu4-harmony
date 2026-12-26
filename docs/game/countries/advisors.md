@@ -59,3 +59,9 @@ Named by the token their `+0x50` answers, as [commands.md](../scripts/commands.m
 ## What the framework does, and what the game showed
 
 On 2026-11-11, in a new game as the Mamluks ([the run](../../research/mechanics-evidence.md)): `advisor.options` listed the eleven advisors of the pool not seated (after one was hired), each with the hire cost the game charged (59.2 ducats for a skill 2 philosopher, the treasury going from 70.381 to 11.181) and its salary; `advisor.hire` posted `change_advisor={ country="MAM" index=0 advisor={ id=3545 type=51 } }` and the advisor took the administrative seat; `advisor.fire` was refused until 1444.12.11, a month after the hire, with the game's `CANT_FIRE_ADVISOR` line, and then emptied the seat with `change_advisor={ country="MAM" index=0 }`; `advisor.promote` raised the skill from 2 to 3 for 240 ducats, and before that was refused with the game's `CANT_PROMOTE_ADVISOR_NO_FUNDS` line.
+
+## Promotion and removal
+
+Promotion at `0x1c68f4` increments the resolved advisor's skill after payment. The next instruction at `0x1c68f7` still has the promoting country in the stack frame.
+
+Advisor deaths through the pool at `0x1b62ab` and `0x1b68ef` clear occupied seats through `0x356890`. Scripted removal can also clear seats, for example at `0x625e75`.

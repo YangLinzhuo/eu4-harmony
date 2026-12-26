@@ -1,17 +1,18 @@
 //! The `version.dll` proxy that loaded this core, as the core sees it: the
 //! interface it offers (ADR the-framework-ships-on-the-workshop) and automatic
 //! synchronization from the framework folder that holds this core (ADR
-//! auto-update-workshop-proxy).
+//! auto-update-proxy-by-revision).
 //!
 //! When this core was loaded from an `eu4-harmony\` folder outside the game
 //! directory (never for a local/manual install or a test game), startup
-//! compares `<game>\version.dll` with the companion `version.dll` beside
-//! `eu4-harmony\`, stages the newer copy as `version.dll.new-<...>`, renames
-//! the mapped `version.dll` aside as `version.dll.old-<...>` (Windows permits
-//! renaming a mapped DLL), moves the staged file into place, shows a brief
-//! restarting notice, and restarts `eu4.exe` immediately so the new proxy takes
-//! effect right away. The next startup removes the retired file once the old
-//! process has exited.
+//! compares `<game>\version.dll`'s independent `ProxyRevision` against the
+//! companion `version.dll` beside `eu4-harmony\`. Only when the companion's
+//! revision is strictly higher does startup stage the newer copy as
+//! `version.dll.new-<...>`, rename the mapped `version.dll` aside as
+//! `version.dll.old-<...>` (Windows permits renaming a mapped DLL), move the
+//! staged file into place, show a brief restarting notice, and restart
+//! `eu4.exe` immediately so the new proxy takes effect right away. The next
+//! startup removes the retired file once the old process has exited.
 use std::{
     fs::{self, OpenOptions},
     io::Write as _,
@@ -130,9 +131,10 @@ pub(crate) fn sync_once() {
     });
 }
 
-/// Checks whether `<game>\version.dll` differs from the companion `version.dll`
-/// beside this core's `eu4-harmony\` folder; if so, swaps it safely on disk,
-/// shows a brief restarting notice, and restarts `eu4.exe` immediately.
+/// Checks whether `<game>\version.dll` has a lower `ProxyRevision` than the
+/// companion `version.dll` beside this core's `eu4-harmony\` folder; if so,
+/// swaps it safely on disk, shows a brief restarting notice, and restarts
+/// `eu4.exe` immediately.
 ///
 /// Must never be called under the Windows loader lock.
 pub(crate) fn sync_and_restart(game_dir: &Path, user_dir: Option<&Path>) -> Outcome {
@@ -168,6 +170,10 @@ enum SyncPlan {
 /// process/UI/log side effects, with two adapters: [`LiveHost`] in production
 /// and a fake in unit tests.
 trait Host {
+    /// Independent `ProxyRevision` embedded in `path`'s Windows version
+    /// resource, or `0` for older Harmony proxies (1.4.2 and earlier) that
+    /// predate independent proxy revisions.
+    fn proxy_revision(&self, path: &Path) -> u32;
     fn guard_swap<T>(&mut self, swap: impl FnOnce() -> T) -> (T, bool);
     fn prepare_feedback(&mut self);
     /// Shows the restart notice (unless hidden), then spawns the replacement
@@ -186,6 +192,10 @@ struct LiveHost<'a> {
 }
 
 impl Host for LiveHost<'_> {
+    fn proxy_revision(&self, path: &Path) -> u32 {
+        eu4_harmony_folders::peer_loaders::read_proxy_revision(path).unwrap_or(0)
+    }
+
     fn guard_swap<T>(&mut self, swap: impl FnOnce() -> T) -> (T, bool) {
         updating::guard_swap(swap)
     }
@@ -244,14 +254,14 @@ impl Host for LiveHost<'_> {
 
 /// Core proxy synchronization state machine shared by production and tests.
 fn run_sync(game_dir: &Path, source_dir: &Path, already_restarted: bool, host: &mut impl Host) -> Outcome {
-    let source_bytes = match plan_proxy_sync(game_dir, source_dir, already_restarted) {
+    let source_bytes = match plan_proxy_sync(game_dir, source_dir, already_restarted, |path| host.proxy_revision(path)) {
         Ok(SyncPlan::UpToDate) => return Outcome::Unchanged,
         Ok(SyncPlan::Skipped(why)) => {
             log!("proxy: skipped automatic version.dll update: {why}");
             return Outcome::Unchanged;
         }
         Ok(SyncPlan::AlreadyRestarted) => {
-            log!("proxy: version.dll still differs from the framework folder after an automatic restart; not restarting again");
+            log!("proxy: version.dll still has an older ProxyRevision than the framework folder after an automatic restart; not restarting again");
             return Outcome::Failed;
         }
         Err(e) => {
@@ -369,29 +379,42 @@ fn cleanup_stale_proxies(game_dir: &Path, retry_locked: bool) -> usize {
 
 /// Cleans up retired/staged proxy files and checks whether
 /// `<game_dir>\version.dll` needs to be replaced with `<source_dir>\version.dll`.
-fn plan_proxy_sync(game_dir: &Path, source_dir: &Path, already_restarted: bool) -> Result<SyncPlan, String> {
+///
+/// Updates trigger only when `<source_dir>\version.dll` carries a strictly
+/// higher independent `ProxyRevision` than `<game_dir>\version.dll` (older
+/// proxies without `ProxyRevision` report `0`), so core-only releases never
+/// rewrite or restart a player's unchanged `version.dll`.
+fn plan_proxy_sync(game_dir: &Path, source_dir: &Path, already_restarted: bool, revision_of: impl Fn(&Path) -> u32) -> Result<SyncPlan, String> {
     let removed = cleanup_stale_proxies(game_dir, already_restarted);
     if removed > 0 {
         log!("proxy: removed {removed} retired/staged version.dll file(s) from {}", game_dir.display());
     }
     let source_proxy = source_dir.join("version.dll");
     let game_proxy = game_dir.join("version.dll");
-    if !source_proxy.is_file() {
+    if !source_proxy.exists() {
         return Ok(SyncPlan::Skipped("framework folder has no version.dll"));
     }
-    if !game_proxy.is_file() {
+    if !eu4_harmony_folders::peer_loaders::is_plain_file(&source_proxy) {
+        return Ok(SyncPlan::Skipped("framework folder version.dll is not a regular file (symlink or reparse point)"));
+    }
+    if !game_proxy.exists() {
         return Ok(SyncPlan::Skipped("game folder has no version.dll"));
+    }
+    if !eu4_harmony_folders::peer_loaders::is_plain_file(&game_proxy) {
+        return Ok(SyncPlan::Skipped("game folder version.dll is not a regular file (symlink or reparse point)"));
     }
     let source_bytes = fs::read(&source_proxy).map_err(|e| format!("cannot read {}: {e}", source_proxy.display()))?;
     if !eu4_harmony_folders::is_harmony_proxy(&source_bytes) {
         return Err(format!("{} is not Harmony's version.dll", source_proxy.display()));
     }
     let game_bytes = fs::read(&game_proxy).map_err(|e| format!("cannot read {}: {e}", game_proxy.display()))?;
-    if game_bytes == source_bytes {
-        return Ok(SyncPlan::UpToDate);
-    }
     if !eu4_harmony_folders::is_harmony_proxy(&game_bytes) {
         return Err(format!("{} is not Harmony's version.dll; refusing to replace it", game_proxy.display()));
+    }
+    let source_rev = revision_of(&source_proxy);
+    let game_rev = revision_of(&game_proxy);
+    if source_rev <= game_rev {
+        return Ok(SyncPlan::UpToDate);
     }
     if already_restarted {
         return Ok(SyncPlan::AlreadyRestarted);
@@ -505,6 +528,24 @@ mod tests {
     }
 
     impl Host for FakeHost {
+        fn proxy_revision(&self, path: &Path) -> u32 {
+            // Read an embedded test marker `PROXY_REV=<n>` from fake_harmony_proxy
+            // bytes, falling back to real PE `ProxyRevision` (0 when absent).
+            if let Ok(bytes) = fs::read(path) {
+                const PREFIX: &[u8] = b"PROXY_REV=";
+                if let Some(pos) = bytes.windows(PREFIX.len()).position(|w| w == PREFIX) {
+                    let rest = &bytes[pos + PREFIX.len()..];
+                    let end = rest.iter().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len());
+                    if let Ok(text) = std::str::from_utf8(&rest[..end]) {
+                        if let Ok(rev) = text.parse::<u32>() {
+                            return rev;
+                        }
+                    }
+                }
+            }
+            eu4_harmony_folders::peer_loaders::read_proxy_revision(path).unwrap_or(0)
+        }
+
         fn guard_swap<T>(&mut self, swap: impl FnOnce() -> T) -> (T, bool) {
             (swap(), self.shutdown_during_swap)
         }
@@ -539,12 +580,19 @@ mod tests {
     }
 
     /// A loadable PE image (Windows' own `version.dll`) with trailing bytes
-    /// carrying Harmony's marker, so Windows can map it and `is_harmony_proxy`
-    /// recognizes it.
+    /// carrying Harmony's marker and optional `PROXY_REV=<n>` tag, so Windows
+    /// can map it and `FakeHost::proxy_revision` reads its revision.
     fn fake_harmony_proxy(tag: &[u8]) -> Vec<u8> {
+        fake_harmony_proxy_rev(tag, 0)
+    }
+
+    fn fake_harmony_proxy_rev(tag: &[u8], revision: u32) -> Vec<u8> {
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join("version.dll");
         let mut bytes = fs::read(system).unwrap();
         bytes.extend_from_slice(tag);
+        if revision > 0 {
+            bytes.extend_from_slice(format!("PROXY_REV={revision};").as_bytes());
+        }
         bytes.extend_from_slice(b"eu4_harmony_bootstrap");
         bytes
     }
@@ -625,7 +673,7 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
 
         let old_bytes = fake_harmony_proxy(b"old-proxy-v1");
-        let new_bytes = fake_harmony_proxy(b"new-proxy-v2");
+        let new_bytes = fake_harmony_proxy_rev(b"new-proxy-v2", 2);
         fs::write(game.join("version.dll"), &old_bytes).unwrap();
         fs::write(source.join("version.dll"), &new_bytes).unwrap();
         fs::write(game.join(format!("{}stale", eu4_harmony_folders::NEW_PROXY_PREFIX)), b"leftover").unwrap();
@@ -640,11 +688,22 @@ mod tests {
         assert_eq!(retired_files(&game).len(), 1, "retired loaded DLL remains on disk while mapped");
         assert!(!game.join(format!("{}stale", eu4_harmony_folders::NEW_PROXY_PREFIX)).exists());
 
-        // While the old mapping is still held, another run sees matching bytes and does nothing.
+        // While the old mapping is still held, another run sees the same revision
+        // (even if the source DLL has different bytes from a core-only rebuild) and does nothing.
+        let rebuilt_same_rev = fake_harmony_proxy_rev(b"core-only-rebuild-same-proxy-rev", 2);
+        fs::write(source.join("version.dll"), &rebuilt_same_rev).unwrap();
         let mut second = FakeHost::default();
         assert_eq!(run_sync(&game, &source, false, &mut second), Outcome::Unchanged);
         assert!(!second.showed_notice && !second.spawned && !second.exited);
+        assert_eq!(fs::read(game.join("version.dll")).unwrap(), new_bytes, "unchanged ProxyRevision leaves installed proxy untouched");
         assert_eq!(retired_files(&game).len(), 1);
+
+        // An older source revision never downgrades the installed proxy either.
+        fs::write(source.join("version.dll"), fake_harmony_proxy_rev(b"older-rev", 1)).unwrap();
+        let mut downgrade = FakeHost::default();
+        assert_eq!(run_sync(&game, &source, false, &mut downgrade), Outcome::Unchanged);
+        assert!(!downgrade.showed_notice && !downgrade.spawned && !downgrade.exited);
+        assert_eq!(fs::read(game.join("version.dll")).unwrap(), new_bytes);
 
         // Once the old process exits (mapping released), the restarted startup removes the retired file.
         unsafe { FreeLibrary(loaded) };
@@ -664,8 +723,8 @@ mod tests {
             let (game, source) = (root.join("game"), root.join("source"));
             fs::create_dir_all(&game).unwrap();
             fs::create_dir_all(&source).unwrap();
-            let old_bytes = fake_harmony_proxy(b"v1");
-            let new_bytes = fake_harmony_proxy(b"v2");
+            let old_bytes = fake_harmony_proxy_rev(b"v1", 1);
+            let new_bytes = fake_harmony_proxy_rev(b"v2", 2);
             fs::write(game.join("version.dll"), &old_bytes).unwrap();
             fs::write(source.join("version.dll"), &new_bytes).unwrap();
 
@@ -686,8 +745,8 @@ mod tests {
         let (game, source) = (root.join("game"), root.join("source"));
         fs::create_dir_all(&game).unwrap();
         fs::create_dir_all(&source).unwrap();
-        fs::write(game.join("version.dll"), fake_harmony_proxy(b"v1")).unwrap();
-        fs::write(source.join("version.dll"), fake_harmony_proxy(b"v2")).unwrap();
+        fs::write(game.join("version.dll"), fake_harmony_proxy_rev(b"v1", 1)).unwrap();
+        fs::write(source.join("version.dll"), fake_harmony_proxy_rev(b"v2", 2)).unwrap();
 
         let mut host = FakeHost { spawn_error: Some("denied".into()), ..Default::default() };
         assert_eq!(run_sync(&game, &source, false, &mut host), Outcome::UpdatedRestartFailed);
@@ -695,8 +754,8 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    /// If `version.dll` still differs right after a restart, the loop guard
-    /// stops a second restart.
+    /// If `version.dll` still has an older revision right after a restart, the
+    /// loop guard stops a second restart.
     #[test]
     fn loop_guard_prevents_repeated_restarts() {
         let root = scratch("loop-guard");
@@ -704,9 +763,9 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::create_dir_all(&source).unwrap();
 
-        let old_bytes = fake_harmony_proxy(b"v1");
+        let old_bytes = fake_harmony_proxy_rev(b"v1", 1);
         fs::write(game.join("version.dll"), &old_bytes).unwrap();
-        fs::write(source.join("version.dll"), fake_harmony_proxy(b"v2")).unwrap();
+        fs::write(source.join("version.dll"), fake_harmony_proxy_rev(b"v2", 2)).unwrap();
 
         let mut host = FakeHost::default();
         assert_eq!(run_sync(&game, &source, true, &mut host), Outcome::Failed);

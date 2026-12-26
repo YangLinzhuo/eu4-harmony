@@ -116,12 +116,7 @@ impl TestGameFolder {
             copy(&build.join("eu4_harmony_core.dll"), &dll)?;
             dll
         };
-        let helper = "eu4_harmony_crash_dumps.dll";
-        if build.join(helper).is_file() {
-            copy(&build.join(helper), &core.join(helper))?;
-        } else {
-            remove_file(&core.join(helper))?;
-        }
+        remove_file(&core.join("eu4_harmony_crash_dumps.dll"))?;
         remove_file(&core.join("eu4-harmony-dump-writer.exe"))?;
         let core_fonts = core.join("fonts");
         fs::create_dir_all(&core_fonts).map_err(|e| format!("cannot make {}: {e}", core_fonts.display()))?;
@@ -605,7 +600,6 @@ mod tests {
 
         fn sources(&self, with_player: bool) -> WorkspaceSources {
             self.write("built\\eu4_harmony_core.dll", "real-core");
-            self.write("built\\eu4_harmony_crash_dumps.dll", "crash-helper");
             for (name, _) in crate::files::BUNDLED_FONTS {
                 self.write(&format!("fonts\\{name}"), "font-bytes");
             }
@@ -655,6 +649,7 @@ mod tests {
         ws.init_synthetic(None).unwrap();
         let sources = s.sources(false);
         s.write("repo\\dev.toml", "[performance]\nenabled = true\n");
+        s.write("claim\\core\\eu4_harmony_crash_dumps.dll", "stale-helper");
         s.write("claim\\core\\eu4-harmony-dump-writer.exe", "stale-writer");
         let explicit_save = s.write("outside\\custom.eu4", "explicit-save");
         s.write("mods\\qa-steady\\descriptor.mod", "\u{feff}name=\"QA steady\"\npath=\"old\"\narchive=\"old.zip\"\n");
@@ -669,7 +664,7 @@ mod tests {
         let dll = ws.prepare_start(&sources, &starting, |_| {}).unwrap();
         assert_eq!(dll, ws.path().join("core\\eu4_harmony_core.dll"));
         assert_eq!(fs::read_to_string(&dll).unwrap(), "real-core");
-        assert_eq!(fs::read_to_string(ws.path().join("core\\eu4_harmony_crash_dumps.dll")).unwrap(), "crash-helper");
+        assert!(!ws.path().join("core\\eu4_harmony_crash_dumps.dll").exists(), "stale crash helper must be removed");
         assert!(!ws.path().join("core\\eu4-harmony-dump-writer.exe").exists());
         for (name, _) in crate::files::BUNDLED_FONTS {
             assert!(ws.path().join("core\\fonts").join(name).is_file());
@@ -679,7 +674,7 @@ mod tests {
         assert_eq!(fs::read_to_string(ws.path().join("user\\save games\\observer-1700.1.1.eu4")).unwrap(), "a developer's save");
         assert_eq!(read_json(&ws.path().join("user\\dlc_load.json"))["enabled_mods"], serde_json::json!(["mod/eu4harmony-test-qa-steady.mod"]));
 
-        // 2. Custom build without crash helper + inline options + preserve_dlc_load keeps existing playset.
+        // 2. Custom build + inline options + preserve_dlc_load keeps existing playset.
         s.write("alt_build\\eu4_harmony_core.dll", "alt-core");
         let custom = Starting {
             build: Some(s.0.join("alt_build")),
@@ -689,7 +684,6 @@ mod tests {
         };
         let dll = ws.prepare_start(&sources, &custom, |_| {}).unwrap();
         assert_eq!(fs::read_to_string(&dll).unwrap(), "alt-core");
-        assert!(!ws.path().join("core\\eu4_harmony_crash_dumps.dll").exists(), "stale crash helper must be removed");
         assert_eq!(fs::read_to_string(ws.path().join("core\\dev.toml")).unwrap(), "[command-log]\nenabled = true\n");
         assert_eq!(
             read_json(&ws.path().join("user\\dlc_load.json"))["enabled_mods"],

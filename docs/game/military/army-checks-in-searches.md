@@ -27,7 +27,9 @@ The army class's method `+0x110` (`0x1a6780` → `0x1a6800`, `army.cpp`, its log
 
 Only the province's terms depend on where the army goes; `0xd40790`'s value is the army's.
 
-It is asked through the travel time `0xd4f4a0`(army, out, from, to) (`unit.cpp`, `CalcTargetCost`: `0xd4f570`'s cost over the speed). The threat map's look over an army's neighbors (`0x195750`, [country-daily-update.md](../day/country-daily-update.md), "The threat map") asks it for each neighbor, and `0x195b40`, the King's offensive (`0x146750`, [ai.md](../ai/ai.md)) and `0xd511f0` ask it too. The AI's travel estimates `0xd51320` (from `0xdd8f0`, `0xed7f0`, `0x10d600`, `0x10e140` and others) ask `0x1a6780` the same way.
+It is asked through the travel time `0xd4f4a0`(army, out, to, from) (`unit.cpp`, `CalcTargetCost`: `0xd4f570`'s cost over the speed). The threat map's look over an army's neighbors (`0x195750`, [country-daily-update.md](../day/country-daily-update.md), "The threat map") asks it for each neighbor, and `0x195b40`, the King's offensive (`0x146750`, [ai.md](../ai/ai.md)) and `0xd511f0` ask it too. The AI's travel estimates `0xd51320` (from `0xdd8f0`, `0xed7f0`, `0x10d600`, `0x10e140` and others) ask `0x1a6780` the same way.
+
+For the first step, `0xd51320`(army, out, to) takes the current location as the origin. It subtracts progress from the cost before dividing by speed only if the destination is the first province on the current path. A null destination asks for that first province. For later steps, `0xd511f0` walks consecutive pairs of provinces, passing the new province first and the previous one second to `0xd4f4a0`. It sums the remaining first step and the positive full steps in thousandths of a day and rounds up once for the whole route. Its date calculation for an existing order also uses the unit's dates at `+0x94` and `+0x90`; a proposed march from today need not share those dates.
 
 ## What it reads and what changes it
 

@@ -28,6 +28,7 @@ mod late;
 mod leak;
 mod logs;
 mod mod_compat;
+mod on_actions;
 mod perf;
 mod quarantine;
 mod repairs;
@@ -295,6 +296,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sweep::Sweep,
         &sessions::Sessions,
         &campaign::Campaign,
+        &on_actions::OnActions,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -348,6 +350,7 @@ const SETS: &[Set] = &[
             "sweep",
             "sessions",
             "campaign",
+            "on-actions",
             "features",
             "text",
             "mod-compat",
@@ -439,16 +442,6 @@ fn missing_saves(playing: &[(&dyn Scenario, Parameters)], saves_dir: &Path) -> V
     missing
 }
 
-/// How long a scenario that plays alone waits for other sessions' games to
-/// end before it plays beside them.
-const ALONE_WAIT: Duration = Duration::from_secs(20 * 60);
-
-/// Whether a scenario that plays alone waits on, `others` other games
-/// running and `waited` gone by.
-fn alone_waits(others: usize, waited: Duration) -> bool {
-    others > 0 && waited < ALONE_WAIT
-}
-
 /// How long a crash dump may take to read before the report goes without it.
 pub(crate) const READING_A_DUMP: Duration = Duration::from_secs(180);
 /// How long a test game that crashed may take to end on its own, its crash
@@ -456,7 +449,7 @@ pub(crate) const READING_A_DUMP: Duration = Duration::from_secs(180);
 pub(crate) const CRASH_HANDLER: Duration = Duration::from_secs(60);
 
 const USAGE: &str =
-    "cargo xtask scenario [<name>... --owner <name> [--out <dir>] [--jobs <n>] [--game-dir <dir>] [--<name>.<parameter> <value>]...] | --from-report <dir>";
+    "cargo xtask scenario [<name>... --owner <name> [--out <dir>] [--jobs <n>] [--exclusive] [--game-dir <dir>] [--<name>.<parameter> <value>]...] | --from-report <dir>";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -466,6 +459,8 @@ struct Asked {
     owner: Option<String>,
     /// How many scenarios play at once, each in a test game of its own.
     jobs: Option<usize>,
+    /// Run all requested scenarios sequentially under one exclusive hold.
+    exclusive: bool,
     game_dir: Option<PathBuf>,
     from_report: Option<PathBuf>,
     /// Scenario, parameter and value.
@@ -484,6 +479,7 @@ fn parse(raw: &[String]) -> Result<Asked> {
                 let n = value("jobs")?;
                 asked.jobs = Some(n.parse().ok().filter(|&n| n > 0).ok_or_else(|| format!("--jobs {n}: a whole number above 0"))?);
             }
+            Some("exclusive") => asked.exclusive = true,
             Some("game-dir") => asked.game_dir = Some(value("game-dir")?.into()),
             Some("from-report") => asked.from_report = Some(value("from-report")?.into()),
             Some(key) => match key.split_once('.') {
@@ -494,6 +490,31 @@ fn parse(raw: &[String]) -> Result<Asked> {
         }
     }
     Ok(asked)
+}
+
+/// Resolves effective concurrency for a scenario run, rejecting explicit
+/// `--jobs > 1` when running with `--exclusive` or inside an enclosing
+/// `EU4_HARMONY_EXCLUSIVE` scope.
+fn resolve_jobs(asked_jobs: Option<usize>, asked_names: &[String], exclusive_flag: bool, in_exclusive_scope: bool) -> Result<usize> {
+    if exclusive_flag {
+        if let Some(n) = asked_jobs.filter(|&n| n > 1) {
+            return Err(format!("--exclusive cannot be combined with --jobs {n}: exclusive mode runs one test game at a time"));
+        }
+        return Ok(1);
+    }
+    if in_exclusive_scope {
+        if let Some(n) = asked_jobs.filter(|&n| n > 1) {
+            return Err(format!("--jobs {n} cannot be used inside an active exclusive scope: exclusive mode runs one test game at a time"));
+        }
+        return Ok(1);
+    }
+    let jobs = asked_jobs.unwrap_or_else(|| SETS.iter().filter(|set| asked_names.contains(&set.name.to_string())).map(|set| set.jobs).max().unwrap_or(1));
+    // More would only wait at their starts for one of the test games that
+    // run at once on the computer.
+    if jobs > claim::AT_ONCE {
+        println!("--jobs {jobs}: {} at a time, as at most {} test games run at once", claim::AT_ONCE, claim::AT_ONCE);
+    }
+    Ok(jobs.min(claim::AT_ONCE))
 }
 
 pub fn run(raw: &[String]) -> Result<()> {
@@ -524,25 +545,24 @@ pub fn run(raw: &[String]) -> Result<()> {
             missing.join("\n  ")
         ));
     }
+    let owner = claim::named_owner(asked.owner.as_deref())?;
+    let inherited_exclusive = claim::inherited_exclusive();
+    if let Some(tok) = inherited_exclusive.as_deref() {
+        claim::verify_active_exclusive(tok)?;
+    }
+    let exclusive_run = asked.exclusive || inherited_exclusive.is_some();
+    let jobs = resolve_jobs(asked.jobs, &asked.names, asked.exclusive, inherited_exclusive.is_some())?;
     let game_dir = match &asked.game_dir {
         Some(dir) => dir.clone(),
         None => crate::game::dir()?,
     };
     crate::game::steam_ready()?;
 
-    let owner = claim::named_owner(asked.owner.as_deref())?;
-    let jobs = asked.jobs.unwrap_or_else(|| SETS.iter().filter(|set| asked.names.contains(&set.name.to_string())).map(|set| set.jobs).max().unwrap_or(1));
-    // More would only wait at their starts for one of the test games that
-    // run at once on the computer.
-    if jobs > claim::AT_ONCE {
-        println!("--jobs {jobs}: {} at a time, as at most {} test games run at once", claim::AT_ONCE, claim::AT_ONCE);
-    }
-    let jobs = jobs.min(claim::AT_ONCE);
     let out = asked.out.clone().unwrap_or_else(|| repo().join("target").join("scenarios").join(stamp().1));
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot make {}: {e}", out.display()))?;
     println!("report folder: {}", out.display());
     let interrupts = Interrupts::catch();
-    let ended = play_at_once(&playing, &owner, jobs, &game_dir, &out);
+    let ended = play_at_once(&playing, &owner, jobs, exclusive_run, inherited_exclusive.as_deref(), &game_dir, &out);
     drop(interrupts);
     ended
 }
@@ -670,13 +690,12 @@ struct ScenarioReport {
     to_come: Vec<String>,
 }
 
-/// Internal seam for external runner side effects (`claim::user_dir`,
-/// `cdb.exe` dump stack reading, and `alone` wait sleep) so [`play_with`]'s
-/// release-gate verdict pipeline is unit-tested in-process over temp folders.
+/// Internal seam for external runner side effects (`claim::user_dir` and
+/// `cdb.exe` dump stack reading) so [`play_with`]'s release-gate verdict
+/// pipeline is unit-tested in-process over temp folders.
 trait RunnerEnv {
     fn user_dir(&self, owner: &str) -> Result<PathBuf>;
     fn read_dump_stack(&self, dump: &Path, log: &Path, build: &Path) -> Vec<String>;
-    fn sleep_alone(&self);
 }
 
 struct RealEnv;
@@ -688,10 +707,6 @@ impl RunnerEnv for RealEnv {
 
     fn read_dump_stack(&self, dump: &Path, log: &Path, build: &Path) -> Vec<String> {
         crate::crash_dump::read_tail(dump, log, &[build.to_path_buf()], &[".ecxr", "kn 20"], READING_A_DUMP, 24)
-    }
-
-    fn sleep_alone(&self) {
-        std::thread::sleep(Duration::from_secs(10));
     }
 }
 
@@ -716,11 +731,21 @@ fn write_report(owner: &str, played: &[RunEntry], to_come: &[&str], out: &Path) 
 }
 
 /// Plays the scenarios `jobs` at a time, each in a test game of its own
-/// claimed as `<owner>-<scenario>-<suffix>`, the longest first, and those that play
-/// alone after the rest; and writes the report, in the order they were
-/// named. Each build they need is made first and copied aside, into the
-/// report's folder, so that its scenarios start it however many builds follow.
-fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usize, game_dir: &Path, out: &Path) -> Result<()> {
+/// claimed as `<owner>-<scenario>-<suffix>`, the longest first, and those that
+/// play alone after the rest under one continuous exclusive hold (or all
+/// scenarios sequentially under one exclusive hold when `exclusive_run` is
+/// set); and writes the report, in the order they were named. Each build they
+/// need is made first and copied aside, into the report's folder, before any
+/// exclusive hold is requested, so compiling never blocks test games.
+fn play_at_once(
+    playing: &[(&dyn Scenario, Parameters)],
+    owner: &str,
+    jobs: usize,
+    exclusive_run: bool,
+    inherited_exclusive: Option<&str>,
+    game_dir: &Path,
+    out: &Path,
+) -> Result<()> {
     let mut made: Vec<(Build, std::result::Result<PathBuf, String>)> = Vec::new();
     for build in builds(playing) {
         let copy = match interrupted() {
@@ -736,13 +761,8 @@ fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usiz
         let (s, p) = &playing[i];
         made.iter().find(|(b, _)| *b == s.build(p)).map(|(_, copy)| copy.clone()).expect("every build was made")
     };
-    let mut together: Vec<usize> = (0..playing.len()).filter(|&i| !playing[i].0.alone()).collect();
-    together.sort_by_key(|&i| std::cmp::Reverse(playing[i].0.minutes()));
-    let queue = Mutex::new(VecDeque::from(together));
     let played: Mutex<Vec<Option<RunEntry>>> = Mutex::new(vec![None; playing.len()]);
-    let play_one = |i: usize| {
-        let (scenario, parameters) = &playing[i];
-        let entry = play_claimed(*scenario, parameters, &format!("{owner}-{}-{}", scenario.name(), suffix()), &build_of(i), game_dir, out);
+    let record_entry = |i: usize, entry: RunEntry| {
         let mut played = played.lock().unwrap_or_else(|e| e.into_inner());
         played[i] = Some(entry);
         // The report so far, after each scenario: what a long run has come
@@ -753,24 +773,93 @@ fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usiz
             println!("the report so far: {e}");
         }
     };
-    std::thread::scope(|s| {
-        for _ in 0..jobs {
-            s.spawn(|| loop {
-                // Taken off the queue first, so that the lock is not held
-                // while the scenario plays.
-                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                match next {
-                    Some(i) => play_one(i),
-                    None => break,
-                }
-            });
+    let play_one = |i: usize, exclusive_token: Option<&str>| {
+        let (scenario, parameters) = &playing[i];
+        let entry = play_claimed(*scenario, parameters, &format!("{owner}-{}-{}", scenario.name(), suffix()), &build_of(i), exclusive_token, game_dir, out);
+        record_entry(i, entry);
+    };
+    let exclusive_release_err: Mutex<Option<String>> = Mutex::new(None);
+    let run_exclusive_batch = |indices: &[usize]| {
+        if indices.is_empty() {
+            return;
         }
-    });
-    for i in (0..playing.len()).filter(|&i| playing[i].0.alone()) {
-        play_one(i);
+        if interrupted() {
+            for &i in indices {
+                let (scenario, parameters) = &playing[i];
+                record_entry(i, not_played(*scenario, parameters, "the run was interrupted"));
+            }
+            return;
+        }
+        // Skip acquiring the exclusive queue when every scenario in the batch
+        // already failed to build, so a failed build never drains other runs.
+        if !indices.iter().any(|&i| build_of(i).is_ok()) {
+            for &i in indices {
+                let (scenario, parameters) = &playing[i];
+                let reason = build_of(i).unwrap_err();
+                record_entry(i, not_played(*scenario, parameters, &reason));
+            }
+            return;
+        }
+        let names: Vec<&str> = indices.iter().map(|&i| playing[i].0.name()).collect();
+        let purpose = format!("scenario {}", names.join(", "));
+        if let Err(e) = claim::within_exclusive_scope(owner, &purpose, inherited_exclusive, &interrupted, |scope| {
+            for &i in indices {
+                play_one(i, Some(&scope.token));
+            }
+            Ok(())
+        }) {
+            let reason = if interrupted() { "the run was interrupted".to_string() } else { format!("exclusive hold failed: {e}") };
+            let mut recorded_unplayed = false;
+            for &i in indices {
+                let is_done = played.lock().unwrap_or_else(|e| e.into_inner())[i].is_some();
+                if !is_done {
+                    let (scenario, parameters) = &playing[i];
+                    record_entry(i, not_played(*scenario, parameters, &reason));
+                    recorded_unplayed = true;
+                }
+            }
+            if !recorded_unplayed {
+                println!("releasing the exclusive hold failed: {e}");
+                let mut slot = exclusive_release_err.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(format!("releasing the exclusive hold: {e}"));
+                }
+            }
+        }
+    };
+
+    if exclusive_run {
+        let all_indices: Vec<usize> = (0..playing.len()).collect();
+        run_exclusive_batch(&all_indices);
+    } else {
+        let mut together: Vec<usize> = (0..playing.len()).filter(|&i| !playing[i].0.alone()).collect();
+        together.sort_by_key(|&i| std::cmp::Reverse(playing[i].0.minutes()));
+        let queue = Mutex::new(VecDeque::from(together));
+        std::thread::scope(|s| {
+            for _ in 0..jobs {
+                s.spawn(|| loop {
+                    // Taken off the queue first, so that the lock is not held
+                    // while the scenario plays.
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    match next {
+                        Some(i) => play_one(i, None),
+                        None => break,
+                    }
+                });
+            }
+        });
+        let alone_indices: Vec<usize> = (0..playing.len()).filter(|&i| playing[i].0.alone()).collect();
+        run_exclusive_batch(&alone_indices);
     }
     let played: Vec<RunEntry> = played.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect();
-    reported(owner, &played, out)
+    let report_res = reported(owner, &played, out);
+    let release_err = exclusive_release_err.into_inner().unwrap_or_else(|e| e.into_inner());
+    match (report_res, release_err) {
+        (Err(e), Some(rel)) => Err(format!("{e}; {rel}")),
+        (Err(e), None) => Err(e),
+        (Ok(()), Some(rel)) => Err(rel),
+        (Ok(()), None) => Ok(()),
+    }
 }
 
 /// Six lowercase letters and digits, new at each call: what makes a
@@ -796,7 +885,7 @@ fn suffix() -> String {
 fn set_aside(build: Build, out: &Path) -> Result<PathBuf> {
     let to = out.join("builds").join(build.name().replace(' ', "-"));
     std::fs::create_dir_all(&to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
-    for file in ["eu4_harmony_core.dll", "eu4_harmony_core.pdb", "eu4_harmony_crash_dumps.dll"] {
+    for file in ["eu4_harmony_core.dll", "eu4_harmony_core.pdb"] {
         let from = crate::built().join(file);
         std::fs::copy(&from, to.join(file)).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
     }
@@ -810,6 +899,7 @@ fn play_claimed(
     parameters: &Parameters,
     owner: &str,
     build: &std::result::Result<PathBuf, String>,
+    exclusive_token: Option<&str>,
     game_dir: &Path,
     out: &Path,
 ) -> RunEntry {
@@ -818,7 +908,7 @@ fn play_claimed(
         (Ok(_), true) => return not_played(scenario, parameters, "the run was interrupted"),
         (Ok(build), false) => build,
     };
-    let run = match claim::claim_for_run(owner, &format!("scenario {}", scenario.name()), game_dir) {
+    let run = match claim::claim_for_run_in_exclusive(owner, &format!("scenario {}", scenario.name()), game_dir, exclusive_token) {
         Ok(run) => run,
         Err(e) => return not_played(scenario, parameters, &format!("no test game for it: {e}")),
     };
@@ -880,22 +970,10 @@ fn play_with(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, 
     game.options(scenario.options(parameters));
     game.mods(scenario.mods(parameters));
     game.next_scenario();
-    // The games that run beside it, which take some of the computer it
-    // measures: one that plays alone waits for other sessions' to end, a
-    // while.
-    let others = || game.others_running();
-    if scenario.alone() {
-        let waiting = Instant::now();
-        let mut said = false;
-        while alone_waits(others(), waiting.elapsed()) {
-            if !said {
-                println!("{} waits up to {} min for the {} other game(s) running to end", scenario.name(), ALONE_WAIT.as_secs() / 60, others());
-                said = true;
-            }
-            env.sleep_alone();
-        }
-    }
-    let beside = others();
+    // Purely observational count of any other `eu4.exe` (such as the player's
+    // own game) running beside this scenario; claim coordination for `alone()`
+    // scenarios is enforced by the enclosing exclusive hold.
+    let beside = game.others_running();
     // A game that runs is brought to its main menu; one that does not is
     // started by the scenario's first step, which a scenario that times the
     // start takes itself.
@@ -1021,10 +1099,7 @@ fn markdown(report: &ScenarioReport) -> String {
         }
         if s.alone == Some(true) {
             if let Some(beside) = s.games_beside.filter(|&n| n > 0) {
-                md.push(format!(
-                    "It measures what the game costs the computer, and {beside} other game(s) ran beside it after waiting {} min for them: its numbers are not comparable.",
-                    ALONE_WAIT.as_secs() / 60
-                ));
+                md.push(format!("Other eu4.exe process(es) ({beside}) ran beside this exclusive scenario: check machine load before comparing numbers."));
             }
         }
         if let Some(beside) = s.games_beside {
@@ -1193,10 +1268,18 @@ mod tests {
     }
 
     #[test]
-    fn a_scenario_that_plays_alone_waits_a_while_for_other_games() {
-        assert!(!alone_waits(0, Duration::ZERO));
-        assert!(alone_waits(2, Duration::from_secs(60)));
-        assert!(!alone_waits(2, ALONE_WAIT));
+    fn exclusive_flag_and_scope_enforce_single_job_and_reject_higher_jobs() {
+        assert!(parse(&words("perf --exclusive")).unwrap().exclusive);
+        assert_eq!(resolve_jobs(None, &words("release"), true, false), Ok(1));
+        assert_eq!(resolve_jobs(Some(1), &words("release"), true, false), Ok(1));
+        assert!(resolve_jobs(Some(2), &words("release"), true, false).unwrap_err().contains("--exclusive cannot be combined with --jobs 2"));
+
+        assert_eq!(resolve_jobs(None, &words("release"), false, true), Ok(1));
+        assert_eq!(resolve_jobs(Some(1), &words("release"), false, true), Ok(1));
+        assert!(resolve_jobs(Some(2), &words("release"), false, true).unwrap_err().contains("inside an active exclusive scope"));
+
+        assert_eq!(resolve_jobs(None, &words("release"), false, false), Ok(claim::AT_ONCE));
+        assert_eq!(resolve_jobs(Some(2), &words("release"), false, false), Ok(2));
     }
 
     #[test]
@@ -1228,6 +1311,17 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("Its dump was not read in time."), "{md}");
+
+        let beside_report: ScenarioReport = serde_json::from_value(json!({ "date": "2026-12-25 12:00", "scenarios": [
+            { "name": "perf-early", "about": "early perf", "build": "dev", "outcome": "passed", "ended": null, "minutes": 3.0,
+              "games_beside": 1, "alone": true, "parameters": {}, "record": {} }
+        ] }))
+        .unwrap();
+        let beside_md = markdown(&beside_report);
+        assert!(
+            beside_md.contains("Other eu4.exe process(es) (1) ran beside this exclusive scenario: check machine load before comparing numbers."),
+            "{beside_md}"
+        );
     }
 
     struct StubRunGame {
@@ -1287,7 +1381,6 @@ mod tests {
         fn read_dump_stack(&self, _dump: &Path, _log: &Path, _build: &Path) -> Vec<String> {
             self.stack.clone()
         }
-        fn sleep_alone(&self) {}
     }
 
     struct FakeScenario<F> {

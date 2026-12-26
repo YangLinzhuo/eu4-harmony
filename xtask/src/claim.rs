@@ -14,7 +14,7 @@ pub(crate) mod recorded;
 mod workspace;
 
 use crate::{Args, Result};
-pub use course::{Run, Starting};
+pub use course::{ExclusiveScope, Launch, LaunchExclusive, Run, Starting};
 use machine::ThisComputer;
 use record::Claim;
 #[cfg(test)]
@@ -22,6 +22,21 @@ pub use record::Process;
 pub use record::{GameEnd, AT_ONCE};
 use std::{path::Path, time::Duration};
 pub(crate) use workspace::reset_synthetic_settings;
+
+/// Environment variable carrying the active exclusive scope token into child
+/// processes started under `cargo xtask game exclusive`.
+pub const EXCLUSIVE_ENV: &str = "EU4_HARMONY_EXCLUSIVE";
+
+/// Returns the non-empty exclusive scope token inherited from the environment,
+/// if any.
+pub fn inherited_exclusive() -> Option<String> {
+    std::env::var(EXCLUSIVE_ENV).ok().filter(|v| !v.is_empty())
+}
+
+/// Verifies that `token` refers to the currently active front exclusive hold.
+pub fn verify_active_exclusive(token: &str) -> Result<()> {
+    course::verify_active_exclusive(&ThisComputer, token).map(|_| ())
+}
 
 /// The owner `--owner` names, which every command of a claim needs.
 pub fn owner(args: &Args) -> Result<String> {
@@ -63,25 +78,70 @@ pub fn game_named(name: &str) -> Option<u32> {
 
 /// `cargo xtask game <command>`.
 pub fn run(raw: &[String]) -> Result<()> {
-    let (command, rest) = raw.split_first().ok_or("cargo xtask game start | stop | status")?;
+    let (command, rest) = raw.split_first().ok_or("cargo xtask game start | stop | status | exclusive")?;
     if command == "follow" {
         return follow(rest);
     }
+    if command == "exclusive" {
+        return exclusive(rest);
+    }
     let args = Args::parse_repeated(
         rest,
-        &["sound", "visible", "player", "player-settings", "player-framework-settings", "player-playset"],
+        &["sound", "visible", "player", "player-settings", "player-framework-settings", "player-playset", "exclusive"],
         &["purpose", "owner", "timeout", "game-dir", "seed"],
         &["save", "mod"],
     )?;
     match command.as_str() {
         "status" => course::status(&ThisComputer),
         "start" => start(&args).map(|_| ()),
-        "stop" => course::stop_and_release(&ThisComputer, &owner(&args)?),
+        "stop" => course::stop_and_release(&ThisComputer, &owner(&args)?, inherited_exclusive().as_deref()),
         "claim" | "release" => Err(format!(
             "game {command} was removed: `cargo xtask game start` claims automatically and the claim is released when the game ends or by `cargo xtask game stop`"
         )),
         other => Err(format!("unknown command game {other:?}; cargo xtask --help lists them")),
     }
+}
+
+/// Splits `cargo xtask game exclusive --owner <name> [--purpose <text>] -- <program> [args...]`.
+fn parse_exclusive(rest: &[String]) -> Result<(String, String, String, Vec<String>)> {
+    const USAGE: &str = "usage: cargo xtask game exclusive --owner <name> [--purpose <text>] -- <program> [args...]";
+    let sep = rest.iter().position(|w| w == "--").ok_or(USAGE)?;
+    let before = &rest[..sep];
+    let after = &rest[sep + 1..];
+    let (program, program_args) = after.split_first().ok_or(USAGE)?;
+    let args = Args::parse(before, &[], &["owner", "purpose"])?;
+    if !args.positional.is_empty() {
+        return Err(format!("unexpected argument {:?} before `--`; {USAGE}", args.positional[0]));
+    }
+    let owner = owner(&args)?;
+    let purpose = args.value("purpose").unwrap_or("").to_string();
+    Ok((owner, purpose, program.clone(), program_args.to_vec()))
+}
+
+/// `cargo xtask game exclusive --owner <name> [--purpose <text>] -- <program> [args...]`:
+/// acquires an exclusive hold (or reentrantly reuses an enclosing
+/// `EU4_HARMONY_EXCLUSIVE` scope), runs `<program> [args...]` with the token
+/// propagated via `EU4_HARMONY_EXCLUSIVE`, cleans up any leftover test games
+/// created inside this scope on exit, releases the exclusive hold, and exits
+/// with the child's exit code.
+fn exclusive(rest: &[String]) -> Result<()> {
+    let (owner, purpose, program, program_args) = parse_exclusive(rest)?;
+    let exit_code = {
+        let _catch = crate::scenario::Interrupts::catch();
+        let inherited = inherited_exclusive();
+        course::within_exclusive_scope(&ThisComputer, &owner, &purpose, inherited.as_deref(), &crate::scenario::interrupted, |scope| {
+            let status = std::process::Command::new(&program)
+                .args(&program_args)
+                .env(EXCLUSIVE_ENV, &scope.token)
+                .status()
+                .map_err(|e| format!("cannot start {program}: {e}"))?;
+            Ok(status.code().unwrap_or(1))
+        })?
+    };
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+    Ok(())
 }
 
 /// `cargo xtask game follow <folder> <id> <pipe> [<owner> <auto|keep>]`: what
@@ -101,10 +161,29 @@ fn follow(rest: &[String]) -> Result<()> {
     }
 }
 
-/// Claims a test game for a run, as the scenario runner's, which the run
-/// releases when it ends.
+/// Claims a test game for a run, as `saves generate`'s, inheriting any active
+/// `EU4_HARMONY_EXCLUSIVE` scope token.
 pub fn claim_for_run(owner: &str, purpose: &str, game_dir: &Path) -> Result<Run> {
-    course::claim_for_run(&ThisComputer, owner, purpose, game_dir)
+    let inherited = inherited_exclusive();
+    claim_for_run_in_exclusive(owner, purpose, game_dir, inherited.as_deref())
+}
+
+/// Claims a test game for a run inside an explicit exclusive scope token (or
+/// shared when `exclusive_token` is `None`).
+pub fn claim_for_run_in_exclusive(owner: &str, purpose: &str, game_dir: &Path, exclusive_token: Option<&str>) -> Result<Run> {
+    course::claim_for_run(&ThisComputer, owner, purpose, game_dir, exclusive_token)
+}
+
+/// Runs `body` inside an acquired exclusive scope on this computer (or
+/// reentrantly reuses `inherited_token`).
+pub fn within_exclusive_scope<T>(
+    owner: &str,
+    purpose: &str,
+    inherited_token: Option<&str>,
+    given_up: &dyn Fn() -> bool,
+    body: impl FnOnce(&ExclusiveScope) -> Result<T>,
+) -> Result<T> {
+    course::within_exclusive_scope(&ThisComputer, owner, purpose, inherited_token, given_up, body)
 }
 
 /// Plays `play` within `run`'s claim; then, whatever `play` comes to, ends
@@ -203,8 +282,17 @@ fn start(args: &Args) -> Result<f64> {
         .map_or(Ok(eu4_harmony_client::start::WAIT), |v| v.parse().map(Duration::from_secs).map_err(|_| format!("--timeout {v}: seconds")))?;
     let owner = owner(args)?;
     let purpose = args.value("purpose").unwrap_or("");
+    let game_dir = args.game_dir()?;
     let starting = starting_from_args(args)?;
-    course::launch(&ThisComputer, &owner, purpose, &args.game_dir()?, &starting, wait, &|| false)
+    let inherited = inherited_exclusive();
+    let exclusive = match inherited.as_deref() {
+        Some(tok) => LaunchExclusive::InScope(tok),
+        None if args.flag("exclusive") => LaunchExclusive::Game,
+        None => LaunchExclusive::Shared,
+    };
+    let _catch = crate::scenario::Interrupts::catch();
+    let req = Launch { owner: &owner, purpose, game_dir: &game_dir, starting: &starting, wait, exclusive };
+    course::launch(&ThisComputer, &req, &crate::scenario::interrupted)
 }
 
 fn starting_from_args(args: &Args) -> Result<Starting> {
@@ -236,7 +324,7 @@ mod tests {
         let words: Vec<String> = line.split_whitespace().map(String::from).collect();
         let args = Args::parse_repeated(
             &words,
-            &["sound", "visible", "player", "player-settings", "player-framework-settings", "player-playset"],
+            &["sound", "visible", "player", "player-settings", "player-framework-settings", "player-playset", "exclusive"],
             &["purpose", "owner", "timeout", "game-dir", "seed"],
             &["save", "mod"],
         )
@@ -266,5 +354,20 @@ mod tests {
             let err = run(&[sub.into(), "--owner".into(), "a".into()]).unwrap_err();
             assert!(err.contains("was removed") && err.contains("game start") && err.contains("game stop"), "{err}");
         }
+    }
+
+    #[test]
+    fn parse_exclusive_splits_options_and_child_command() {
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let (owner, purpose, prog, args) = parse_exclusive(&words("--owner bench --purpose A/B -- pwsh -File bench.ps1 --owner inner")).unwrap();
+        assert_eq!(owner, "bench");
+        assert_eq!(purpose, "A/B");
+        assert_eq!(prog, "pwsh");
+        assert_eq!(args, ["-File", "bench.ps1", "--owner", "inner"]);
+
+        assert!(parse_exclusive(&words("--owner bench")).unwrap_err().contains("usage:"));
+        assert!(parse_exclusive(&words("--owner bench --")).unwrap_err().contains("usage:"));
+        assert!(parse_exclusive(&words("-- pwsh")).unwrap_err().contains("--owner <name> is needed"));
+        assert!(parse_exclusive(&words("--owner bench extra -- pwsh")).unwrap_err().contains("unexpected argument"));
     }
 }

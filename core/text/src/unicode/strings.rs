@@ -3,6 +3,12 @@
 //!
 //! - **Color removal** (`0x17046a0`): skips `§` color markers as characters
 //!   rather than raw `0xA7` bytes (which can be UTF-8 continuation bytes).
+//! - **String splitting** (`0x17047c0` by single byte, `0x1704940` by
+//!   delimiter string): delegates pure-ASCII delimiters straight to the game
+//!   and matches delimiters containing bytes `>= 0x80` (such as `£` / `0xA3`
+//!   or `(§` in institution spread tooltip formatting `0x853800` / `0x853030`)
+//!   on `game_text` character boundaries so UTF-8 characters containing those
+//!   bytes (e.g. `口` `E5 8F A3`, `圣` `E5 9C A3`) are never split mid-sequence.
 //! - **Search accent folding** (`0x1704d70`): folds both single-byte
 //!   Windows-1252 and UTF-8 Latin-1 (`U+00C0..=U+00FF`) accented letters in
 //!   place (truncating the `std::string` when shortened) while keeping
@@ -48,6 +54,127 @@ unsafe extern "C" fn remove_colors(source: *const u8, out: *mut u8) -> *mut u8 {
     let text = without_colors(game_string::text(source));
     std::ptr::copy_nonoverlapping(game_string::empty().as_ptr().cast::<u8>(), out, game_string::OBJECT);
     game_string::append(out as usize, &text);
+    out
+}
+
+// ---------- string splitting ----------
+
+/// `CString::Split(out, char)` (`0x17047c0`): splits a string on a single byte
+/// via `memchr`, always appending a trailing piece (even when empty).
+const SPLIT_BY_CHAR: usize = 0x17047c0;
+/// `CString::Split(out, delim, max_splits)` (`0x1704940`): splits a string on
+/// a delimiter string via `strncmp`, stopping after `max_splits` splits when
+/// `max_splits > 0`, and appending the trailing remainder only when non-empty.
+/// Called by institution spread tooltip formatting (`0x853800` with `£` /
+/// `0xA3`, `0x853030` with `(§` / `28 A7`).
+const SPLIT_BY_STRING: usize = 0x1704940;
+
+type SplitByChar = unsafe extern "C" fn(*const u8, *mut [usize; 3], u8) -> *mut [usize; 3];
+type SplitByString = unsafe extern "C" fn(*const u8, *mut [usize; 3], *const u8, i32) -> *mut [usize; 3];
+
+static SPLIT_BY_CHAR_ORIGINAL: Function<SplitByChar> = Function::new();
+static SPLIT_BY_STRING_ORIGINAL: Function<SplitByString> = Function::new();
+
+/// Whether `end` lies on a `game_text` character boundary starting from
+/// character boundary `pos` (`pos <= end <= text.len()`).
+fn ends_on_char_boundary(text: &[u8], pos: usize, end: usize) -> bool {
+    let mut cursor = pos;
+    while cursor < end {
+        let len = game_text::len_at(text, cursor);
+        if len == 0 {
+            return false;
+        }
+        cursor += len;
+    }
+    cursor == end
+}
+
+/// Splits `text` on single-byte `delim` only where `delim` stands as a
+/// standalone 1-byte `game_text` character, matching `0x17047c0`'s semantics
+/// (always producing a trailing piece).
+fn split_game_text_by_char(text: &[u8], delim: u8) -> Vec<&[u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let len = game_text::len_at(text, pos);
+        if len == 0 {
+            break;
+        }
+        if len == 1 && text[pos] == delim {
+            parts.push(&text[start..pos]);
+            start = pos + 1;
+        }
+        pos += len;
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Splits `text` on `delim` only at `game_text` character boundaries (both
+/// start and end of the matched delimiter), matching `0x1704940`'s cap and
+/// remainder rules (`max_splits > 0` caps splits; trailing remainder is
+/// appended only if non-empty). Unlike vanilla `0x1704940` — whose loop
+/// increments `i` by one extra byte after each match (`i += delim.len() + 1`),
+/// skipping an adjacent delimiter — this resumes at `end` so consecutive
+/// delimiters split cleanly and scanning never lands mid-character.
+fn split_game_text_by_string<'a>(text: &'a [u8], delim: &[u8], max_splits: i32) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    if delim.is_empty() {
+        if !text.is_empty() {
+            parts.push(text);
+        }
+        return parts;
+    }
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    while pos + delim.len() <= text.len() {
+        if text[pos..].starts_with(delim) {
+            let end = pos + delim.len();
+            if ends_on_char_boundary(text, pos, end) {
+                parts.push(&text[start..pos]);
+                start = end;
+                pos = end;
+                if max_splits > 0 && parts.len() >= max_splits as usize {
+                    break;
+                }
+                continue;
+            }
+        }
+        let len = game_text::len_at(text, pos);
+        if len == 0 {
+            break;
+        }
+        pos += len;
+    }
+    if start < text.len() {
+        parts.push(&text[start..]);
+    }
+    parts
+}
+
+#[called_by_game]
+unsafe extern "C" fn split_by_char(source: *const u8, out: *mut [usize; 3], delim: u8) -> *mut [usize; 3] {
+    if delim < 0x80 {
+        return SPLIT_BY_CHAR_ORIGINAL.get()(source, out, delim);
+    }
+    out.write([0, 0, 0]);
+    for part in split_game_text_by_char(game_string::text(source), delim) {
+        game_string::push_to_vector(out as usize, part);
+    }
+    out
+}
+
+#[called_by_game]
+unsafe extern "C" fn split_by_string(source: *const u8, out: *mut [usize; 3], delim: *const u8, max_splits: i32) -> *mut [usize; 3] {
+    let delim_bytes = game_string::text(delim);
+    if !delim_bytes.iter().any(|&b| b >= 0x80) {
+        return SPLIT_BY_STRING_ORIGINAL.get()(source, out, delim, max_splits);
+    }
+    out.write([0, 0, 0]);
+    for part in split_game_text_by_string(game_string::text(source), delim_bytes, max_splits) {
+        game_string::push_to_vector(out as usize, part);
+    }
     out
 }
 
@@ -342,6 +469,20 @@ pub(super) fn points() -> Vec<Point> {
             remove_colors as Remove,
             &REMOVE_ORIGINAL,
         ),
+        Point::replace(
+            SPLIT_BY_CHAR,
+            "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 48 89 54 24 10 57 41 54 41 55 41 56 41 57 48 83 ec 50 45 0f be e0",
+            "split game text by single byte",
+            split_by_char as SplitByChar,
+            &SPLIT_BY_CHAR_ORIGINAL,
+        ),
+        Point::replace(
+            SPLIT_BY_STRING,
+            "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 48 89 54 24 10 57 41 54 41 55 41 56 41 57 48 83 ec 50 45 8b f9",
+            "split game text by delimiter string",
+            split_by_string as SplitByString,
+            &SPLIT_BY_STRING_ORIGINAL,
+        ),
         Point::replace(FOLD, "8b 41 10 85 c0 0f 84 7a 02 00 00 45 33 c0 44 8b", "search accent fold", fold_string as Fold, &FOLD_ORIGINAL),
         Point::replace(
             TRANSLITERATE,
@@ -541,5 +682,89 @@ mod tests {
         let cut = truncate_idea_label(&multi_colon, 13).unwrap();
         // limit = 10: "A: " (3) + "侵略扩" (6) = 9 <= 10.
         assert_eq!(game_text::to_utf8(&cut), "A: 侵略扩...: +5%");
+    }
+
+    #[test]
+    fn split_by_string_keeps_utf8_chars_containing_0xa3_and_0xa7_intact() {
+        // Issue #496: `口` (U+53E3 = E5 8F A3) and `圣` (U+5723 = E5 9C A3) both
+        // carry 0xA3 (`£`) as their third UTF-8 byte. Splitting an institution
+        // spread tooltip line on `£` must only split on standalone `£` markers.
+        assert!("口".as_bytes().contains(&0xa3));
+        assert!("圣".as_bytes().contains(&0xa3));
+        let port = game_text::from_str("£no 是港口或首都，且属于拥有新大陆殖民领的国家");
+        let parts = split_game_text_by_string(&port, b"\xa3", 0);
+        let decoded: Vec<String> = parts.into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(decoded, vec!["", "no 是港口或首都，且属于拥有新大陆殖民领的国家"]);
+
+        let multi = game_text::from_str("£yes 相邻港口£no 省份信仰是新教、圣公宗或改革宗");
+        let multi_parts: Vec<String> = split_game_text_by_string(&multi, b"\xa3", 0).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(multi_parts, vec!["", "yes 相邻港口", "no 省份信仰是新教、圣公宗或改革宗"]);
+
+        // Legacy `(§` delimiter (`0x853030`) splits only on real `(§` sequences,
+        // ignoring `0xA7` inside CJK characters like `大` (E5 A4 A7).
+        let legacy = game_text::from_str("(§RX§!)大明港口(§G*§!)圣公宗");
+        let legacy_parts: Vec<String> = split_game_text_by_string(&legacy, b"(\xa7", 0).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(legacy_parts, vec!["", "RX§!)大明港口", "G*§!)圣公宗"]);
+
+        // Single-byte Windows-1252 lead-byte delimiter (0xE5 = `å`) must not
+        // split a 3-byte UTF-8 character starting with 0xE5 (`口` = E5 8F A3).
+        let lead_collision = game_text::from_str("å口å");
+        let lead_parts: Vec<String> = split_game_text_by_string(&lead_collision, b"\xe5", 0).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(lead_parts, vec!["", "口"]);
+
+        // Empty input, trailing delimiter, consecutive delimiters, negative or
+        // boundary `max_splits`, and empty delimiter.
+        assert!(split_game_text_by_string(b"", b"\xa3", 0).is_empty());
+        assert_eq!(split_game_text_by_string(b"foo\xa3", b"\xa3", 0), vec![b"foo".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3\xa3b", b"\xa3", 0), vec![b"a".as_slice(), b"".as_slice(), b"b".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"\xa3\xa3", b"\xa3", 0), vec![b"".as_slice(), b"".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3b\xa3c\xa3d", b"\xa3", 2), vec![b"a".as_slice(), b"b".as_slice(), b"c\xa3d".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3b\xa3", b"\xa3", 2), vec![b"a".as_slice(), b"b".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3b\xa3", b"\xa3", 1), vec![b"a".as_slice(), b"b\xa3".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3b\xa3c", b"\xa3", -1), vec![b"a".as_slice(), b"b".as_slice(), b"c".as_slice()]);
+        assert_eq!(split_game_text_by_string(b"a\xa3b\xa3c", b"\xa3", i32::MIN), vec![b"a".as_slice(), b"b".as_slice(), b"c".as_slice()]);
+        assert!(split_game_text_by_string(b"", b"", 0).is_empty());
+        assert_eq!(split_game_text_by_string(b"abc", b"", 0), vec![b"abc".as_slice()]);
+
+        // Multi-byte delimiters that only match a prefix of a UTF-8 sequence
+        // are rejected by `ends_on_char_boundary`, while full UTF-8 delimiters work.
+        let paren_port = game_text::from_str("(口");
+        assert_eq!(split_game_text_by_string(&paren_port, b"(\xe5", 0), vec![paren_port.as_slice()]);
+        assert_eq!(split_game_text_by_string("口".as_bytes(), b"\xe5\x8f", 0), vec!["口".as_bytes()]);
+        let utf8_delim = game_text::from_str("新教、圣公宗、改革宗");
+        let utf8_parts: Vec<String> = split_game_text_by_string(&utf8_delim, "、".as_bytes(), 0).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(utf8_parts, vec!["新教", "圣公宗", "改革宗"]);
+
+        // 2-byte (`\xc3\xa3` = U+00E3) and 4-byte (`\xf0\xa0\x80\xa3` = U+20023)
+        // UTF-8 sequences containing 0xA3 stay intact, while a truncated sequence
+        // (`\xe5\xa3`) falls back to Windows-1252 single bytes and splits on 0xA3.
+        let two_and_four = [b"\xc3\xa3".as_slice(), "\u{20023}".as_bytes(), b"\xa3ok"].concat();
+        assert_eq!(
+            split_game_text_by_string(&two_and_four, b"\xa3", 0),
+            vec![[b"\xc3\xa3".as_slice(), "\u{20023}".as_bytes()].concat().as_slice(), b"ok".as_slice()]
+        );
+        assert_eq!(split_game_text_by_string(b"\xe5\xa3ok", b"\xa3", 0), vec![b"\xe5".as_slice(), b"ok".as_slice()]);
+    }
+
+    #[test]
+    fn split_by_char_respects_char_boundaries_and_keeps_trailing_piece() {
+        let port = game_text::from_str("£no 是港口或首都");
+        let decoded: Vec<String> = split_game_text_by_char(&port, 0xa3).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(decoded, vec!["", "no 是港口或首都"]);
+
+        // Lead-byte delimiter (0xE5 = `å`) does not match inside `口` (E5 8F A3).
+        let lead = game_text::from_str("å口å");
+        let lead_decoded: Vec<String> = split_game_text_by_char(&lead, 0xe5).into_iter().map(game_text::to_utf8).collect();
+        assert_eq!(lead_decoded, vec!["", "口", ""]);
+
+        // Empty input, trailing delimiter, consecutive delimiters, 2/4-byte UTF-8,
+        // and truncated-UTF-8 fallback match `0x17047c0` (always pushes remainder).
+        assert_eq!(split_game_text_by_char(b"", 0xa3), vec![b"".as_slice()]);
+        assert_eq!(split_game_text_by_char(b"foo\xa3", 0xa3), vec![b"foo".as_slice(), b"".as_slice()]);
+        assert_eq!(split_game_text_by_char(b"a\xa3\xa3b", 0xa3), vec![b"a".as_slice(), b"".as_slice(), b"b".as_slice()]);
+        assert_eq!(split_game_text_by_char(b"\xa3\xa3", 0xa3), vec![b"".as_slice(), b"".as_slice(), b"".as_slice()]);
+        let two_and_four = [b"\xc3\xa3".as_slice(), "\u{20023}".as_bytes(), b"\xa3ok"].concat();
+        assert_eq!(split_game_text_by_char(&two_and_four, 0xa3), vec![[b"\xc3\xa3".as_slice(), "\u{20023}".as_bytes()].concat().as_slice(), b"ok".as_slice()]);
+        assert_eq!(split_game_text_by_char(b"\xe5\xa3ok", 0xa3), vec![b"\xe5".as_slice(), b"ok".as_slice()]);
     }
 }

@@ -13,7 +13,6 @@ name = "eu4_harmony_folders"
 [dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_System_ErrorReporting",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

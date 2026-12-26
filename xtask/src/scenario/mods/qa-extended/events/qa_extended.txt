@@ -1,0 +1,151 @@
+namespace = qa_extended
+
+# More distinct requests than available slots, then repeat them unchanged.
+country_event = {
+    id = qa_extended.8
+    title = "qa_extended.8.t"
+    desc = "qa_extended.8.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        add_ruler_personality = just_personality
+        add_ruler_personality = calm_personality
+        add_ruler_personality = righteous_personality
+        add_ruler_personality = kind_hearted_personality
+        add_heir_personality = just_personality
+        add_heir_personality = calm_personality
+        add_heir_personality = righteous_personality
+        add_heir_personality = kind_hearted_personality
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.9
+    title = "qa_extended.9.t"
+    desc = "qa_extended.9.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        set_country_flag = qa_nested_join
+        146 = { add_claim = TUR }
+        declare_war_with_cb = { who = ATH casus_belli = cb_conquest war_goal_province = 146 }
+        clr_country_flag = qa_nested_join
+    }
+    option = { name = OK }
+}
+
+# Start just below full and let monthly spread finish it.
+country_event = {
+    id = qa_extended.10
+    title = "qa_extended.10.t"
+    desc = "qa_extended.10.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        149 = { add_institution_embracement = { which = renaissance value = 99 } }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.3
+    title = "qa_extended.3.t"
+    desc = "qa_extended.3.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        183 = {
+            add_local_autonomy = 25
+            add_local_autonomy = -15
+            set_local_autonomy = 45
+            set_local_autonomy = 45
+            set_local_autonomy = 10
+        }
+    }
+    option = { name = OK }
+}
+
+# Mark a rewarded mission again, and complete another mission twice.
+country_event = {
+    id = qa_extended.11
+    title = "qa_extended.11.t"
+    desc = "qa_extended.11.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        complete_mission = qa_reward
+        complete_mission = qa_script
+        complete_mission = qa_script
+        FRA = { complete_mission = qa_script }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.12
+    title = "qa_extended.12.t"
+    desc = "qa_extended.12.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        FRA = { add_country_modifier = { name = qa_short duration = 2 } }
+        183 = { add_province_modifier = { name = qa_short duration = 2 } }
+        184 = { add_province_modifier = { name = qa_short duration = 2 } }
+        185 = { add_province_modifier = { name = qa_short duration = 2 } }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.13
+    title = "qa_extended.13.t"
+    desc = "qa_extended.13.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        FRA = { remove_country_modifier = qa_short }
+        183 = { remove_province_modifier = qa_short }
+        184 = {
+            remove_province_modifier = qa_short
+            add_province_modifier = { name = qa_short duration = 7 }
+        }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.14
+    title = "qa_extended.14.t"
+    desc = "qa_extended.14.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        BYZ = { disband_all_regiments = yes }
+        ATH = { disband_all_regiments = yes }
+        149 = {
+            infantry = TUR infantry = TUR infantry = TUR infantry = TUR
+            artillery = TUR artillery = TUR artillery = TUR artillery = TUR
+        }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.15
+    title = "qa_extended.15.t"
+    desc = "qa_extended.15.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = { release = BUL }
+    option = { name = OK }
+}

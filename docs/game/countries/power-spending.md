@@ -125,3 +125,7 @@ Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the
 - Where the loan window enables its repay button; `pay_all_loans`'s written form; how many bank loans `0x33eb70` allows (France at the start was allowed more than 34).
 - Where a scripted function's `tooltip` is kept, and where `can_change_national_focus` is read.
 - Which cultures the cultures window's two lists hold, and in what order; whether the select button is shown for a culture the window lists as not accepted.
+
+## Loans and debasement
+
+A new loan enters the list at `0x5d58be`. The maturity calculation at `0x33d823` instead changes an existing loan. Debasement credits the treasury at `0x5d4d5e` and writes clamped corruption at `0x5d4d87`. Execution reaches `0x5d4d8d` even when a zero corruption cost leaves the value unchanged.

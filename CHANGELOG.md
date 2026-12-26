@@ -2,6 +2,56 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.5.2
+
+**New features & improvements**
+
+- **Eliminated antivirus false positives on the crash-dump file**: Removed the separate `eu4_harmony_crash_dumps.dll` file and cleaned up its leftover Windows registration automatically on startup, avoiding Windows Defender and antivirus false positives. Built-in crash logs, troubleshooting bundles, and the optional Windows crash-dump setting under Advanced continue to work as before.
+
+The core updates through Steam Workshop automatically on launch. Manual framework downloads now contain only `version.dll`, `eu4-harmony\eu4_harmony_core.dll`, and bundled fonts.
+
+## 1.5.1
+
+**New features & improvements**
+
+- **Further reduced antivirus false positives**: Updated the crash-dump helper so Windows Defender and other antivirus programs are far less likely to flag it as a false positive, and kept it unchanged across routine Harmony updates.
+
+## 1.5.0
+
+**New features & improvements**
+
+- **Smoother map panning while time is advancing**: Eliminated periodic stutters when dragging or panning the map at high speed while keeping clicks, zooming, and tooltips responsive.
+- **Coexistence and in-game switching with other `version.dll` mods**: Harmony can now share the game folder with another mod that uses `version.dll`, and you can switch between them from the Advanced settings page without moving files by hand.
+- **Fewer antivirus false positives**: Routine Harmony updates now leave `version.dll` untouched unless it actually needs a change, reducing Windows Defender and other antivirus false-positive alerts.
+- **More helpful troubleshooting bundles**: Troubleshooting bundles and startup reports now include your PC hardware details and basic CPU, GPU, memory, and disk usage summaries to help diagnose crashes and slowdowns (saved locally only, never uploaded).
+- **Faster Harmony Mods**: Sped up Harmony Mods so mods built on Harmony respond noticeably faster in game.
+
+**Harmony fixes**
+
+- **Garbled or cut-off CJK text in institution tooltips**: Fixed an issue where certain Chinese, Japanese, or Korean characters in institution spread and other tooltips could cut off the rest of the line and show garbled symbols.
+
+**For mod authors**
+
+- **Backward-compatible API 0.4 and expanded army & monument capabilities**: Minor API versions are now backward compatible across `0.x`. Updated army state fields and order checks for API `0.4` (including exiled and sieging status), added `army.travel_time` to estimate land army march duration without issuing a move order, added acting-country overrides for scoped queries, and added world-wide monument queries (`monument.all`) along with monument upgrade duration and boost days.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` updates automatically only when needed). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.4.2.
+
+## 1.4.2
+
+**New features & improvements**
+
+- **Smoother response with high-polling-rate mice**: Reduced UI overhead during rapid mouse movement and tooltip hover checks, keeping pointer movement and screen updates smoother.
+
+**Base-game fixes**
+
+- **Crash in monument construction checks with large mods**: Fixed a base-game issue where mods adding many monuments could crash when checking monument construction conditions.
+- **Crash when units move between provinces with overlapping positions**: Fixed a base-game issue where units moving between two adjacent provinces with identical unit or port coordinates could crash the game.
+
+**Harmony fixes**
+
+- **Event options or button labels permanently showing `?`**: Fixed an issue where event options and button text could permanently render as `?` when a font page ran out of room.
+- **Extra overhead on the main menu and during high-speed minimap redraws**: Fixed an issue where the main menu and high-speed minimap updates repeatedly committed and released memory, adding unnecessary frame overhead.
+
 ## 1.4.1
 
 **New features & improvements**

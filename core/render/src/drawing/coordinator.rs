@@ -101,8 +101,10 @@ pub(super) trait FrameHost {
     fn vsync_active(&self) -> bool;
     fn screenshot_active(&self) -> bool;
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake;
+    fn coalesce_mouse_motion(&mut self, idler: InGameIdler);
     fn read_l1_camera_state(&self, idler: InGameIdler, can_live_hit_test: bool) -> Option<L1CameraState>;
     fn reset_camera_dt(&mut self);
+    fn note_camera_step_unpresented(&mut self);
     fn run_camera_update_l1(&mut self, idler: InGameIdler, suppress_events: bool);
     fn draw_l1_staged(&mut self, current: Option<InGameIdler>, held: Option<usize>, draw_started: Instant) -> bool;
     fn note_l1_skipped(&mut self);
@@ -117,7 +119,7 @@ pub(super) trait FrameHost {
     fn enter_mid_day_flags(&mut self, world: Option<World>) -> MidDayYieldState;
     fn restore_mid_day_flags(&mut self, state: MidDayYieldState, for_quiesce: bool);
     fn restore_random_forbidden(&mut self, saved_rand: u8);
-    fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8);
+    fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8, likely_unpresented: bool);
     fn run_session_update_sync(&mut self, job: SimJob);
     fn poll_save_data(&mut self);
     fn run_autosave_sync(&mut self);
@@ -162,6 +164,7 @@ impl FrameTurnCoordinator {
         let can_l1 = host.staged_active() && !host.main_draws();
         let discrete_l2 = gate.take_l2_pending();
         let hover_l2 = gate.take_hover_l2_pending();
+        let hover_only = !discrete_l2 && can_l1 && hover_l2;
 
         let turn = if discrete_l2 || !can_l1 {
             gate.begin_main_turn(true, can_l1.then_some(L2_YIELD_MAX_WAIT))
@@ -176,7 +179,7 @@ impl FrameTurnCoordinator {
             MainWorldTurn::YieldWaitFallback => self.run_l1(gate, host, config, idler, true),
             MainWorldTurn::YieldedInDay => {
                 let _pres = gate.acquire_presentation();
-                self.run_l2_yielded(gate, host, config, idler);
+                self.run_l2_yielded(gate, host, config, idler, hover_only);
             }
             MainWorldTurn::Idle => {
                 let _pres = gate.acquire_presentation();
@@ -211,6 +214,7 @@ impl FrameTurnCoordinator {
                     host.reset_camera_dt();
                 }
                 if current == Some(idler) {
+                    host.coalesce_mouse_motion(idler);
                     if let Some(state) = host.read_l1_camera_state(idler, can_draw_l1) {
                         if state.camera_blocked {
                             host.reset_camera_dt();
@@ -344,17 +348,19 @@ impl FrameTurnCoordinator {
     /// Runs one mid-day L2 input/UI frame (`is_normal = 0`) while the
     /// simulation thread is parked at `0x769ea0`, releasing `WorldGate` before
     /// presenting so simulation resumes immediately without waiting for VSync.
-    pub(super) fn run_l2_yielded(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
+    pub(super) fn run_l2_yielded(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler, hover_only: bool) {
         let world = host.world();
         let yield_state = host.enter_mid_day_flags(world);
         // Replay deferred calls with mid-day flags already in place.
         host.replay_deferred();
 
         let stage_only = !host.main_draws();
+        let likely_unpresented =
+            hover_only && stage_only && self.pacing.borrow().should_skip_hover_l2_draw(config.chosen_limit(), host.now(), host.screenshot_active());
         self.phase.set(TurnPhase::MidDayL2 { stage_only, staged_idler: None, yield_state: Some(yield_state) });
         let guard = ResetPhaseGuard(&self.phase);
 
-        host.run_ingame_frame(idler, 0);
+        host.run_ingame_frame(idler, 0, likely_unpresented);
 
         let phase = self.phase.replace(TurnPhase::None);
         drop(guard);
@@ -374,8 +380,13 @@ impl FrameTurnCoordinator {
 
         if let Some(staged_idler) = staged_idler.filter(|&id| host.prepared_idler() == Some(id)) {
             let draw_started = host.now();
-            host.draw_staged_full(staged_idler, draw_started);
-            self.note_presented(host, config, draw_started, false);
+            let skip_draw = hover_only && self.pacing.borrow().should_skip_hover_l2_draw(config.chosen_limit(), draw_started, host.screenshot_active());
+            if skip_draw {
+                host.note_camera_step_unpresented();
+            } else {
+                host.draw_staged_full(staged_idler, draw_started);
+                self.note_presented(host, config, draw_started, false);
+            }
         }
     }
 
@@ -409,11 +420,16 @@ impl FrameTurnCoordinator {
 
         let world_before = host.world();
         let can_async = host.single_player_session(idler).is_some() && !host.is_game_paused(idler) && !host.main_draws();
+        let likely_unpresented = can_async
+            && self
+                .pacing
+                .borrow_mut()
+                .should_skip_full_draw(config.chosen_limit(), host.now(), host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate());
 
         self.phase.set(TurnPhase::IdleFull { can_async, staged_idler: None, pending_autosave: false, quiesced: false });
         let guard = ResetPhaseGuard(&self.phase);
 
-        host.run_ingame_frame(idler, 1);
+        host.run_ingame_frame(idler, 1, likely_unpresented);
 
         let phase = self.phase.replace(TurnPhase::None);
         drop(guard);
@@ -476,7 +492,9 @@ impl FrameTurnCoordinator {
                     .pacing
                     .borrow_mut()
                     .should_skip_full_draw(config.chosen_limit(), draw_started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate());
-            if !skip_draw {
+            if skip_draw {
+                host.note_camera_step_unpresented();
+            } else {
                 host.draw_staged_full(staged_idler, draw_started);
                 self.note_presented(host, config, draw_started, false);
             }
@@ -580,6 +598,8 @@ mod tests {
         quiesce_inside_frame: bool,
         prepared: Option<InGameIdler>,
         hints: GuiHintsSnapshot,
+        likely_unpresented_calls: Vec<bool>,
+        coalesce_calls: usize,
         events: Vec<&'static str>,
     }
 
@@ -622,6 +642,8 @@ mod tests {
                 quiesce_inside_frame: false,
                 prepared: None,
                 hints: GuiHintsSnapshot { blocks_wheel: false, edit_box_focused: false, cursor: Some(ClientCursor::new(100, 100)) },
+                likely_unpresented_calls: Vec::new(),
+                coalesce_calls: 0,
                 events: Vec::new(),
             }
         }
@@ -665,6 +687,9 @@ mod tests {
             self.events.push("wait_l1_deadline");
             self.wait_result
         }
+        fn coalesce_mouse_motion(&mut self, _: InGameIdler) {
+            self.coalesce_calls += 1;
+        }
         fn read_l1_camera_state(&self, _: InGameIdler, can_live_hit_test: bool) -> Option<L1CameraState> {
             self.camera_state_reads.set(self.camera_state_reads.get() + 1);
             self.last_live_hit_test.set(Some(can_live_hit_test));
@@ -672,6 +697,9 @@ mod tests {
         }
         fn reset_camera_dt(&mut self) {
             self.events.push("reset_camera_dt");
+        }
+        fn note_camera_step_unpresented(&mut self) {
+            self.events.push("note_camera_step_unpresented");
         }
         fn run_camera_update_l1(&mut self, _: InGameIdler, suppress_events: bool) {
             self.camera_suppress_calls.push(suppress_events);
@@ -721,7 +749,8 @@ mod tests {
         fn restore_random_forbidden(&mut self, _: u8) {
             self.events.push("restore_random_forbidden");
         }
-        fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8) {
+        fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8, likely_unpresented: bool) {
+            self.likely_unpresented_calls.push(likely_unpresented);
             self.events.push(if is_normal == 1 { "orig_full" } else { "orig_l2" });
             if is_normal == 1 && self.turn.should_skip_session_update() {
                 self.events.push("skipped_session_update");
@@ -1052,10 +1081,12 @@ mod tests {
         let cfg = config(FrameRateLimit::Unlimited, 60);
         enter_sim_busy(&gate);
 
-        // 1. Blocked camera resets dt and skips camera_update_l1.
+        // 1. Blocked camera still coalesces queued mouse motion, resets dt,
+        //    and skips camera_update_l1.
         let mut host = MockHost::new(&gate, &turn, t0);
         host.camera_state = Some(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
         turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(host.coalesce_calls, 1, "L1 must coalesce motion even when camera is blocked");
         assert!(host.events.contains(&"reset_camera_dt"));
         assert!(host.camera_suppress_calls.is_empty());
 
@@ -1170,7 +1201,8 @@ mod tests {
         assert!(host.events.contains(&"draw_staged_full"));
 
         // Second day finishes 3 ms later (< 16.67 ms): dispatches next day and
-        // completes safe point, but skips redundant GPU draw.
+        // completes safe point, skips redundant GPU draw, and records the
+        // camera step as unpresented so the upcoming L1 frame does not double-step.
         host.clock = t0 + Duration::from_millis(3);
         host.queue_before_frame = false;
         host.events.clear();
@@ -1178,6 +1210,7 @@ mod tests {
         assert!(drain_dispatched(&gate).is_some());
         assert!(host.events.contains(&"complete_prepared_full_frame"));
         assert!(!host.events.contains(&"draw_staged_full"));
+        assert!(host.events.contains(&"note_camera_step_unpresented"));
 
         // Active screenshot forces presenting even before the deadline.
         host.clock = t0 + Duration::from_millis(6);
@@ -1197,5 +1230,121 @@ mod tests {
         turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert!(!gate.is_sim_busy());
         assert!(host.events.contains(&"draw_staged_full"));
+    }
+
+    #[test]
+    fn hover_only_l2_defers_gpu_draw_before_next_l1_while_discrete_l2_presents_immediately() {
+        let t0 = Instant::now();
+        let gate = Arc::new(TwoThreadGate::new());
+        let turn = FrameTurnCoordinator::new(t0);
+        // Default `Display` + hardware VSync (120 Hz -> 8.33 ms interval).
+        let cfg = config(FrameRateLimit::Display, 120);
+
+        let sim_gate = Arc::clone(&gate);
+        let sim_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sim_stop_bg = Arc::clone(&sim_stop);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let sim_thread = std::thread::spawn(move || {
+            let _job = sim_gate.sim_take_job().unwrap();
+            entered_tx.send(()).unwrap();
+            while !sim_stop_bg.load(std::sync::atomic::Ordering::Acquire) {
+                sim_gate.sim_frame_check();
+                std::thread::yield_now();
+            }
+            sim_gate.sim_finish_job();
+        });
+
+        // Initial Idle turn presents at t0, advancing `next_l1` to t0 + 8.33 ms
+        // and dispatching the simulation day.
+        let mut host = MockHost::new(&gate, &turn, t0);
+        host.display_hz = 120;
+        host.vsync_active = true;
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(host.events.contains(&"draw_staged_full"));
+        entered_rx.recv().unwrap();
+
+        // 1. Hover-only L2 at t0 + 3 ms (< 8.33 ms): stages the refreshed hover
+        //    scene with `likely_unpresented = true`, releases WorldGate, skips
+        //    redundant GPU presentation, and records the camera step as unpresented.
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(3);
+        host.events.clear();
+        host.likely_unpresented_calls.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(host.likely_unpresented_calls, [true]);
+        assert!(host.events.contains(&"orig_l2"));
+        assert!(host.events.contains(&"staged"));
+        assert!(!host.events.contains(&"draw_staged_full"), "hover-only L2 before next_l1 must defer GPU present");
+        assert!(host.events.contains(&"note_camera_step_unpresented"));
+
+        // 1b. Following L1 turn before `next_l1` paces until `t0 + 8.33 ms` and
+        //     presents the newly staged hover scene cleanly.
+        host.clock = t0 + Duration::from_millis(4);
+        host.events.clear();
+        host.wait_calls.clear();
+        host.wait_result = DeadlineWake::Reached;
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(host.wait_calls.len(), 1);
+        assert!(host.events.contains(&"draw_l1"));
+
+        // 2. Both discrete L2 and hover L2 pending simultaneously before next_l1:
+        //    discrete takes precedence (`hover_only == false`) and presents immediately.
+        gate.request_l2_input();
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(6);
+        host.events.clear();
+        host.likely_unpresented_calls.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(host.likely_unpresented_calls, [false]);
+        assert!(host.events.contains(&"orig_l2"));
+        assert!(host.events.contains(&"draw_staged_full"), "discrete + hover L2 must present immediately");
+        assert!(!host.events.contains(&"note_camera_step_unpresented"));
+
+        // 3. Screenshot active or Unlimited cap forces hover-only L2 to present immediately.
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(8);
+        host.screenshot_active = true;
+        host.events.clear();
+        host.likely_unpresented_calls.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(host.likely_unpresented_calls, [false]);
+        assert!(host.events.contains(&"draw_staged_full"), "screenshot must force immediate hover L2 present");
+        host.screenshot_active = false;
+
+        let unlimited_cfg = config(FrameRateLimit::Unlimited, 120);
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(9);
+        host.events.clear();
+        turn.run_main_turn(&gate, &mut host, &unlimited_cfg, test_idler());
+        assert!(host.events.contains(&"draw_staged_full"), "Unlimited must present hover L2 immediately");
+
+        // 4. Hover-only L2 once `next_l1` is reached (t0 + 20 ms): presents normally.
+        //    Re-anchor `next_l1` under Display first, then advance past it.
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(20);
+        host.events.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(host.events.contains(&"draw_staged_full"), "hover-only L2 at/after next_l1 must present");
+        assert!(!host.events.contains(&"note_camera_step_unpresented"));
+
+        // 5. Hover-only L2 skips at t0 + 23 ms, then sim finishes the day at
+        //    t0 + 24 ms: under Display + VSync, IdleFull presents immediately.
+        gate.request_hover_l2();
+        host.clock = t0 + Duration::from_millis(23);
+        host.events.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(!host.events.contains(&"draw_staged_full"));
+        assert!(host.events.contains(&"note_camera_step_unpresented"));
+
+        sim_stop.store(true, std::sync::atomic::Ordering::Release);
+        sim_thread.join().unwrap();
+
+        host.clock = t0 + Duration::from_millis(24);
+        host.queue_before_frame = false;
+        host.queue_nonempty = false;
+        host.events.clear();
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(host.events.contains(&"orig_full"));
+        assert!(host.events.contains(&"draw_staged_full"), "Display + VSync IdleFull presents after skipped hover L2");
     }
 }

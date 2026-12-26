@@ -196,7 +196,7 @@ pub fn flag(WorldSession { m, world, .. }: WorldSession, args::Flag { scope, nam
 pub fn set_flag(WorldSession { m, world, .. }: WorldSession, args::SetFlag { scope, name }: args::SetFlag) -> GResult<()> {
     checked(Use::Flag, scope, "flag", &name)?;
     let Some(set) = flag_set(m, &world, scope)? else { return absent(scope) };
-    let id = with_string(m, name.as_bytes(), |at| FLAG_ID.call(m, [at]))? as u16;
+    let id = game_string::with_string(m, name.as_bytes(), |at| FLAG_ID.call(m, [at]))? as u16;
     SET_FLAG.call(m, [set, id as usize, BEFORE_ANY_DAY])?;
     eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
@@ -231,7 +231,7 @@ pub fn set_variable(WorldSession { m, world, .. }: WorldSession, args::SetVariab
     checks::value(value)?;
     let held = variables_of(m, &world, scope)?;
     let thousandths: i32 = (value * 1000.0).round() as i32;
-    with_string(m, name.as_bytes(), |at| SET_VARIABLE.call(m, [held, at, &thousandths as *const i32 as usize]))?;
+    game_string::with_string(m, name.as_bytes(), |at| SET_VARIABLE.call(m, [held, at, &thousandths as *const i32 as usize]))?;
     eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
@@ -506,16 +506,6 @@ pub(super) fn find_event(m: &Memory, id: &[u8]) -> GResult<Option<Event>> {
         c.events = rebuilt;
     });
     Ok(found)
-}
-
-/// Calls `call` with the address of a `std::string` of the framework's
-/// holding `text`, and destroys it as the game destroys its own.
-fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> eu4_harmony_core_base::Result<T>) -> GResult<T> {
-    let mut string = game_string::empty();
-    let at = string.as_mut_ptr() as usize;
-    let result = game_string::append_checked(m, at, text).and_then(|()| call(at));
-    game_string::destroy_checked(m, at)?;
-    Ok(result?)
 }
 
 crate::catalogue::bind! {

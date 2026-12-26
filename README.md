@@ -58,7 +58,7 @@ Steam keeps Harmony up to date. When an update includes a newer `version.dll`, H
 
 #### Manual install (GitHub Releases)
 
-Download `eu4-harmony-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases), close the game, and extract it into the game folder beside `eu4.exe`. If another loader's `version.dll` is already in the game folder, rename it to `version.dll.<lowercase product name>` before extracting so it is not overwritten. Because the local core takes precedence over the Workshop copy, Steam does not update manual installs; remove `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, and `fonts\` from the game folder's `eu4-harmony\` directory to switch back to Workshop updates. Players do not need the separate CLI archive (`eu4-harmony-cli-*.zip`).
+Download `eu4-harmony-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases), close the game, and extract it into the game folder beside `eu4.exe`. If another loader's `version.dll` is already in the game folder, rename it to `version.dll.<lowercase product name>` before extracting so it is not overwritten. Because the local core takes precedence over the Workshop copy, Steam does not update manual installs; remove `eu4_harmony_core.dll` and `fonts\` from the game folder's `eu4-harmony\` directory to switch back to Workshop updates. Players do not need the separate CLI archive (`eu4-harmony-cli-*.zip`).
 
 #### Uninstalling
 

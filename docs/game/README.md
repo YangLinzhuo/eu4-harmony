@@ -12,7 +12,7 @@ The known logic of EU4 1.37.5 for Windows (`9ad3efe1…`), organized by system. 
 - [The interface, text and input](interface.md): Window lifetime and scene traversal, accepted input, text, fonts, the camera and rendering state.
 - [The program](program.md): Program layers, startup, files, saves, process boundaries and persistent object ownership.
 
-[addresses.toml](addresses.toml) indexes only these pages, including nested topics. `cargo xtask what <rva>` presents their explanation before code references. Investigation and measurement evidence is linked from the relevant topic and kept in [research](../research).
+[addresses.toml](addresses.toml) indexes only these pages, including nested topics. `cargo xtask what <rva>` presents their explanation before code references. [types.toml](types.toml) holds verified sparse struct layouts, enums, globals, and function signatures applied in memory by `cargo xtask decompile`. Investigation and measurement evidence is linked from the relevant topic and kept in [research](../research).
 
 ## Updating a topic
 

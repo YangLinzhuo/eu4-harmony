@@ -24,6 +24,7 @@ const MOST: usize = 1 << 20;
 type Append = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
 type Assign = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
 type Destroy = unsafe extern "C" fn(*mut u8);
+type VectorEmplaceRealloc = unsafe extern "C" fn(usize, usize, *mut u8) -> usize;
 
 /// The game's `append(this, bytes, count)`, recorded at startup.
 pub static APPEND: Function<Append> = Function::new();
@@ -31,8 +32,12 @@ pub static APPEND: Function<Append> = Function::new();
 pub static ASSIGN: Function<Assign> = Function::new();
 /// The game's `~basic_string(this)`, recorded at startup.
 pub static DESTROY: Function<Destroy> = Function::new();
+/// The game's `std::vector<std::string>::_Emplace_reallocate(vec, at, value)`,
+/// recorded at startup.
+static VECTOR_EMPLACE_REALLOC: Function<VectorEmplaceRealloc> = Function::new();
 const APPEND_AT: usize = 0x932f0;
 const ASSIGN_AT: usize = 0x95110;
+const VECTOR_EMPLACE_REALLOC_AT: usize = 0x1f0240;
 /// The game's destructor, which frees the text when it is not inline.
 pub const DESTROY_AT: GameFunction<1> = GameFunction::at(0x95660);
 /// The game's localisation lookup: (out, key, values, count); out is a
@@ -68,6 +73,12 @@ pub fn points() -> Vec<Point> {
         .uses(&[CAPACITY, SIZE, INLINE + 1]),
         Point::keep(ASSIGN_AT, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 57 48 83", "std::string assign").recorded(ASSIGN.slot()),
         Point::keep(DESTROY_AT, "40 53 48 83 ec 20 48 8b 51 18 48 8b d9 48 83 fa", "string destructor").recorded(DESTROY.slot()).uses(&[CAPACITY]),
+        Point::keep(
+            VECTOR_EMPLACE_REALLOC_AT,
+            "48 89 6c 24 18 56 57 41 57 48 83 ec 20 48 8b 41 08 48 8b ea 48 8b 11",
+            "std::vector<std::string>::_Emplace_reallocate",
+        )
+        .recorded(VECTOR_EMPLACE_REALLOC.slot()),
         Point::keep(LOCALIZE_AT, "44 89 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57", "localisation lookup"),
         // The constructor clears the name, the kind and both strings.
         Point::keep(VALUE_NEW, "33 c0 48 c7 41 20 0f 00 00 00 48 89 01 48 89 41 08 48 89 41 18 89 41 28 48 89 41 30", "localisation value constructor")
@@ -269,6 +280,16 @@ pub fn destroy_checked(m: &Memory, string: usize) -> Result<()> {
     DESTROY_AT.call(m, [string]).map(|_| ())
 }
 
+/// Calls `call` with the address of a `std::string` of the framework's
+/// holding `text`, and destroys it as the game destroys its own.
+pub fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    let mut string = empty();
+    let at = string.as_mut_ptr() as usize;
+    let result = append_checked(m, at, text).and_then(|()| call(at));
+    destroy_checked(m, at)?;
+    result
+}
+
 /// Has the game write text into a `std::string` of the framework's: `write`
 /// is given the address of an empty one. Answers what `write` answered and
 /// the text it left there; the string is destroyed as the game destroys its
@@ -362,6 +383,30 @@ pub unsafe fn construct(slot: *mut u8, text: &[u8]) {
 pub unsafe fn assign(string: *mut u8, text: &[u8]) {
     truncate(string, 0);
     append(string as usize, text);
+}
+
+/// Appends one `std::string` holding `bytes` to a live MSVC
+/// `std::vector<std::string>` at `vec_ptr`, growing it through the game's
+/// `_Emplace_reallocate` (`0x1f0240`) when full so the game frees it as usual.
+///
+/// # Safety
+/// `vec_ptr` points to a valid `std::vector<std::string>` (`[begin, end, cap]`),
+/// and startup has recorded `APPEND`, `DESTROY`, and `VECTOR_EMPLACE_REALLOC`.
+pub unsafe fn push_to_vector(vec_ptr: usize, bytes: &[u8]) {
+    let mut tmp = empty();
+    let tmp_ptr = tmp.as_mut_ptr().cast::<u8>();
+    if !bytes.is_empty() {
+        append(tmp_ptr as usize, bytes);
+    }
+    let end = ((vec_ptr + 8) as *const usize).read_unaligned();
+    let cap = ((vec_ptr + 16) as *const usize).read_unaligned();
+    if end < cap {
+        std::ptr::copy_nonoverlapping(tmp_ptr, end as *mut u8, OBJECT);
+        ((vec_ptr + 8) as *mut usize).write_unaligned(end + OBJECT);
+    } else {
+        VECTOR_EMPLACE_REALLOC.get()(vec_ptr, end, tmp_ptr);
+        destroy(tmp_ptr);
+    }
 }
 
 #[cfg(test)]

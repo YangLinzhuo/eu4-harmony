@@ -24,7 +24,7 @@ const FALLBACK_SKIP_DIRS: &[&str] = &[".git", ".cargo", ".claude", "target", "no
 
 /// Lists repository files while honoring `.gitignore` (so gitignored developer
 /// scratch files like `.claude/worktrees/` or local `dev.toml` never cause
-/// false failures, while real crates such as `crash-dumps/` are always checked).
+/// false failures, while real workspace crates are always checked).
 fn repo_files(root: &Path) -> Vec<PathBuf> {
     if let Ok(out) = Command::new("git").current_dir(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output() {
         if out.status.success() {

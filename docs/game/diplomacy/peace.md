@@ -68,3 +68,7 @@ Read from `eu4.exe` and verified in an isolated test game on 2026-12-10.
 - The byte `+0x50` of a call to arms, which the default diplomacy window's agree clears for a country the AI plays while the world lists which countries human players play (`0xedfb30`); the framework leaves it as the panel made it. Tried on 2026-11-05 (A6): with it left, Provence, asked at war with Savoy, `declined`, as in A5's run; with it cleared as the window clears it, no answer came within five seconds, nor had Provence joined three days later. What the window's call does after that was not looked at.
 - `diplomacy.options` gives a call's acceptance as the panel's entry asks it, with its byte `+0x54` set, which adds the factor of land promised (Provence: +20 "承诺给予萨伏依土地", 65 in all, accepting); the call sent promises none, and Provence declined it.
 - How the AI decides a peace (`0x1bf150`), beyond the factors it gives.
+
+## Principals and dependents
+
+The peace application at `0x98ffb0` has the agreement and the war together. The tags at agreement offsets +0x10 and +0x18 identify the principals. Compare the sides once around the application. Dependents can leave without signing. A full settlement can empty a side before the war leaves the world list.

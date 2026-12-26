@@ -1,5 +1,8 @@
 //! Process, socket, and headless orchestration for persistent Ghidra projects.
-use super::config::{self, ProjectLayout, ReadyMarker, ServerInfo, Toolchain};
+use super::{
+    config::{self, atomic_write, NamedMutex, ProjectLayout, ReadyMarker, ServerInfo, Toolchain},
+    types::{QueryOverride, WireOverlay},
+};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,10 +21,25 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 
+pub fn bridge_hash() -> String {
+    config::bridge_script_hash(BRIDGE_JAVA_SOURCE)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DecompileTarget {
     pub rva: u64,
     pub pdata_start: Option<u64>,
+    pub allow_transient_recovery: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#override: Option<QueryOverride>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct DecompileLine {
+    pub text: String,
+    pub min_rva: Option<u64>,
+    #[serde(default)]
+    pub hit: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,11 +47,19 @@ pub struct DecompileItemResult {
     pub ok: bool,
     pub requested_rva: u64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub needs_pdata: bool,
     pub entry_rva: Option<u64>,
     pub offset_in_function: Option<i64>,
     pub ghidra_name: Option<String>,
     pub signature: Option<String>,
     pub c_code: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<DecompileLine>,
+    #[serde(default)]
+    pub nearest_line: Option<usize>,
+    #[serde(default)]
+    pub nearest_kind: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -44,6 +70,8 @@ struct BridgeReply {
     error: Option<String>,
     pid: Option<u32>,
     image_base_hex: Option<String>,
+    bridge_hash: Option<String>,
+    overlay_hash: Option<String>,
     #[serde(default)]
     results: Vec<DecompileItemResult>,
 }
@@ -53,6 +81,8 @@ struct OneshotConfig<'a> {
     mode: &'static str,
     output_file: String,
     timeout_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<&'a WireOverlay>,
     requests: &'a [DecompileTarget],
 }
 
@@ -61,6 +91,7 @@ struct DaemonConfig {
     mode: &'static str,
     server_file: String,
     token: String,
+    bridge_hash: String,
     idle_timeout_ms: u64,
 }
 
@@ -71,39 +102,15 @@ struct DaemonRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_seconds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    overlay_hash: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<&'a WireOverlay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     requests: Option<&'a [DecompileTarget]>,
 }
 
-struct ProjectMutex(windows_sys::Win32::Foundation::HANDLE);
-
-impl ProjectMutex {
-    fn lock(key: &str) -> Result<Self> {
-        use windows_sys::Win32::{
-            Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
-            System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE},
-        };
-        let wide: Vec<u16> = format!("Local\\eu4-harmony-dev-ghidra-{key}\0").encode_utf16().collect();
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
-        if handle.is_null() {
-            return Err(format!("cannot open Ghidra project mutex for {key}: {}", std::io::Error::last_os_error()));
-        }
-        let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
-        if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
-            unsafe { CloseHandle(handle) };
-            return Err(format!("cannot acquire Ghidra project mutex for {key}"));
-        }
-        Ok(Self(handle))
-    }
-}
-
-impl Drop for ProjectMutex {
-    fn drop(&mut self) {
-        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::ReleaseMutex};
-        unsafe {
-            ReleaseMutex(self.0);
-            CloseHandle(self.0);
-        }
-    }
+fn lock_project(key: &str) -> Result<NamedMutex> {
+    NamedMutex::lock(&format!("Local\\eu4-harmony-dev-ghidra-{key}"))
 }
 
 /// Initializes (or rebuilds) a persistent Ghidra project with full auto-analysis.
@@ -111,7 +118,7 @@ pub fn init_project(toolchain: &Toolchain, layout: &ProjectLayout, module_path: 
     if rebuild {
         stop_project_daemon(layout)?;
     }
-    let _guard = ProjectMutex::lock(&layout.key)?;
+    let _guard = lock_project(&layout.key)?;
     if !rebuild {
         if let Some(marker) = layout.read_ready() {
             return Ok(marker);
@@ -170,13 +177,34 @@ pub fn decompile_warm(
     layout: &ProjectLayout,
     targets: &[DecompileTarget],
     timeout_seconds: u32,
+    overlay: Option<&WireOverlay>,
 ) -> Result<(u64, Vec<DecompileItemResult>)> {
-    let _guard = ProjectMutex::lock(&layout.key)?;
+    let _guard = lock_project(&layout.key)?;
     ensure_bridge_script(layout)?;
-    let server = ensure_warm_server_locked(toolchain, layout)?;
-    let req = DaemonRequest { token: &server.token, op: "decompile", timeout_seconds: Some(timeout_seconds), requests: Some(targets) };
+    let (server, server_overlay_hash) = ensure_warm_server_locked(toolchain, layout)?;
+    let desired_hash = overlay.map_or("", |ov| ov.hash.as_str());
+    let send_overlay = if server_overlay_hash.as_deref() == Some(desired_hash) { None } else { overlay };
     let io_timeout = Duration::from_secs((u64::from(timeout_seconds) * (targets.len().max(1) as u64)).saturating_add(45));
-    let reply = send_tcp_request(server.port, &req, io_timeout)?;
+    let req = DaemonRequest {
+        token: &server.token,
+        op: "decompile",
+        timeout_seconds: Some(timeout_seconds),
+        overlay_hash: Some(desired_hash),
+        overlay: send_overlay,
+        requests: Some(targets),
+    };
+    let mut reply = send_tcp_request(server.port, &req, io_timeout)?;
+    if !reply.ok && reply.error.as_deref() == Some("overlay_mismatch") && overlay.is_some() {
+        let retry_req = DaemonRequest {
+            token: &server.token,
+            op: "decompile",
+            timeout_seconds: Some(timeout_seconds),
+            overlay_hash: Some(desired_hash),
+            overlay,
+            requests: Some(targets),
+        };
+        reply = send_tcp_request(server.port, &retry_req, io_timeout)?;
+    }
     if !reply.ok {
         return Err(reply.error.unwrap_or_else(|| "Ghidra daemon rejected decompile request".into()));
     }
@@ -190,6 +218,8 @@ pub fn decompile_oneshot(
     layout: &ProjectLayout,
     targets: &[DecompileTarget],
     timeout_seconds: u32,
+    fallback_image_base: u64,
+    overlay: Option<&WireOverlay>,
 ) -> Result<(u64, Vec<DecompileItemResult>)> {
     ensure_bridge_script(layout)?;
     let nonce = random_token()?;
@@ -198,7 +228,7 @@ pub fn decompile_oneshot(
     let out_path = layout.root.join(format!("oneshot-{short}-out.json"));
     let log_path = layout.root.join(format!("oneshot-{short}.log"));
 
-    let cfg = OneshotConfig { mode: "oneshot", output_file: out_path.display().to_string(), timeout_seconds, requests: targets };
+    let cfg = OneshotConfig { mode: "oneshot", output_file: out_path.display().to_string(), timeout_seconds, overlay, requests: targets };
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
     atomic_write(&cfg_path, &format!("{cfg_json}\n"))?;
 
@@ -240,7 +270,11 @@ pub fn decompile_oneshot(
     if !reply.ok {
         return Err(reply.error.unwrap_or_else(|| "Ghidra oneshot returned error".into()));
     }
-    let image_base = parse_image_base_hex(reply.image_base_hex.as_deref(), "0")?;
+    let image_base = match reply.image_base_hex.as_deref() {
+        Some(hex) => parse_image_base_hex(Some(hex), "")?,
+        None if fallback_image_base > 0 => fallback_image_base,
+        None => return Err("Ghidra oneshot reply omitted image_base_hex".into()),
+    };
     Ok((image_base, reply.results))
 }
 
@@ -251,21 +285,25 @@ pub fn print_status(dev_dir: &Path) -> Result<()> {
         println!("no Ghidra projects initialized under {}", config::projects_dir(dev_dir).display());
         return Ok(());
     }
+    let expected_hash = config::bridge_script_hash(BRIDGE_JAVA_SOURCE);
     println!("Ghidra projects under {}:", config::projects_dir(dev_dir).display());
     for (key, root) in projects {
         let ready = config::read_ready_marker(&root.join("ready.json")).filter(|_| root.join("project").join("harmony.gpr").is_file());
         let server_path = root.join("server.json");
         let server_state = match fs::read_to_string(&server_path).ok().and_then(|s| serde_json::from_str::<ServerInfo>(&s).ok()) {
             None => "stopped".to_string(),
-            Some(info) => {
-                if ping_server(&info).is_ok() {
-                    format!("running (pid {}, 127.0.0.1:{})", info.pid, info.port)
-                } else if is_process_alive(info.pid) {
-                    format!("unresponsive (pid {}, 127.0.0.1:{})", info.pid, info.port)
-                } else {
-                    "stale server.json (process gone)".to_string()
+            Some(info) => match ping_server(&info) {
+                Ok((reply_hash, _)) => {
+                    let current = reply_hash.as_deref() == Some(expected_hash.as_str()) && info.bridge_hash.as_deref() == Some(expected_hash.as_str());
+                    if current {
+                        format!("running (pid {}, 127.0.0.1:{})", info.pid, info.port)
+                    } else {
+                        format!("running (stale bridge, pid {}, 127.0.0.1:{}; will auto-restart on next query)", info.pid, info.port)
+                    }
                 }
-            }
+                Err(_) if is_process_alive(info.pid) => format!("unresponsive (pid {}, 127.0.0.1:{})", info.pid, info.port),
+                Err(_) => "stale server.json (process gone)".to_string(),
+            },
         };
         match ready {
             Some(m) => println!("  {key}: ready ({}, sha256 {}..), server: {server_state}", m.module, &m.sha256[..12.min(m.sha256.len())]),
@@ -316,8 +354,11 @@ fn stop_server_at(server_path: &Path) -> Result<bool> {
     let mut had_live = false;
     if is_process_alive(info.pid) {
         had_live = true;
-        let _ =
-            send_tcp_request(info.port, &DaemonRequest { token: &info.token, op: "shutdown", timeout_seconds: None, requests: None }, Duration::from_secs(3));
+        let _ = send_tcp_request(
+            info.port,
+            &DaemonRequest { token: &info.token, op: "shutdown", timeout_seconds: None, overlay_hash: None, overlay: None, requests: None },
+            Duration::from_secs(3),
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && is_process_alive(info.pid) {
             std::thread::sleep(Duration::from_millis(100));
@@ -330,16 +371,27 @@ fn stop_server_at(server_path: &Path) -> Result<bool> {
     Ok(had_live)
 }
 
-fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<ServerInfo> {
+fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<(ServerInfo, Option<String>)> {
+    let expected_hash = bridge_hash();
     if let Some(info) = layout.read_server() {
-        if is_process_alive(info.pid) && ping_server(&info).is_ok() {
-            return Ok(info);
+        if is_process_alive(info.pid) && info.bridge_hash.as_deref() == Some(expected_hash.as_str()) {
+            if let Ok((reply_hash, overlay_hash)) = ping_server(&info) {
+                if reply_hash.as_deref() == Some(expected_hash.as_str()) {
+                    return Ok((info, overlay_hash));
+                }
+            }
         }
-        let _ = stop_server_at(&layout.server_path);
+        stop_server_at(&layout.server_path)?;
     }
 
     let token = random_token()?;
-    let cfg = DaemonConfig { mode: "daemon", server_file: layout.server_path.display().to_string(), token: token.clone(), idle_timeout_ms: 15 * 60 * 1000 };
+    let cfg = DaemonConfig {
+        mode: "daemon",
+        server_file: layout.server_path.display().to_string(),
+        token: token.clone(),
+        bridge_hash: expected_hash.clone(),
+        idle_timeout_ms: 15 * 60 * 1000,
+    };
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
     atomic_write(&layout.daemon_config_path, &format!("{cfg_json}\n"))?;
 
@@ -361,15 +413,19 @@ fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> R
         layout.daemon_config_path.display().to_string(),
     ];
     let daemon = spawn_detached_daemon(toolchain, &args, &layout.daemon_log)?;
-    wait_for_warm_server(&daemon, layout, &token)
+    wait_for_warm_server(&daemon, layout, &token, &expected_hash)
 }
 
-fn wait_for_warm_server(daemon: &DaemonProcess, layout: &ProjectLayout, expected_token: &str) -> Result<ServerInfo> {
+fn wait_for_warm_server(daemon: &DaemonProcess, layout: &ProjectLayout, expected_token: &str, expected_hash: &str) -> Result<(ServerInfo, Option<String>)> {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if let Some(info) = layout.read_server() {
-            if info.token == expected_token && is_process_alive(info.pid) && ping_server(&info).is_ok() {
-                return Ok(info);
+            if info.token == expected_token && info.bridge_hash.as_deref() == Some(expected_hash) && is_process_alive(info.pid) {
+                if let Ok((reply_hash, overlay_hash)) = ping_server(&info) {
+                    if reply_hash.as_deref() == Some(expected_hash) {
+                        return Ok((info, overlay_hash));
+                    }
+                }
             }
         }
         if let Some(code) = daemon.try_wait()? {
@@ -603,10 +659,14 @@ where
     Ok(block)
 }
 
-fn ping_server(info: &ServerInfo) -> Result<()> {
-    let reply = send_tcp_request(info.port, &DaemonRequest { token: &info.token, op: "ping", timeout_seconds: None, requests: None }, Duration::from_secs(2))?;
+fn ping_server(info: &ServerInfo) -> Result<(Option<String>, Option<String>)> {
+    let reply = send_tcp_request(
+        info.port,
+        &DaemonRequest { token: &info.token, op: "ping", timeout_seconds: None, overlay_hash: None, overlay: None, requests: None },
+        Duration::from_secs(2),
+    )?;
     if reply.ok && reply.pid == Some(info.pid) {
-        Ok(())
+        Ok((reply.bridge_hash, reply.overlay_hash))
     } else {
         Err(reply.error.unwrap_or_else(|| "unexpected ping response".into()))
     }
@@ -637,15 +697,6 @@ fn ensure_bridge_script(layout: &ProjectLayout) -> Result<()> {
         atomic_write(&layout.bridge_script_path, BRIDGE_JAVA_SOURCE)?;
     }
     Ok(())
-}
-
-fn atomic_write(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, contents).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("cannot move {} to {}: {e}", tmp.display(), path.display()))
 }
 
 fn quote_batch_token(token: &str) -> Result<String> {
@@ -794,5 +845,18 @@ mod tests {
         let text = String::from_utf16_lossy(&block[..block.len() - 2]);
         let entries: Vec<&str> = text.split('\0').collect();
         assert_eq!(entries, ["FOO=bar", "GHIDRA_HEADLESS_MAXMEM=6G", "JAVA_HOME=D:\\jdk", "PATH=D:\\jdk\\bin;C:\\Windows\\System32"]);
+    }
+
+    #[test]
+    fn bridge_reply_deserializes_legacy_payloads_without_new_fields() {
+        let legacy = r#"{"ok":true,"image_base_hex":"140000000","results":[{"ok":true,"requested_rva":588416,"entry_rva":588416,"offset_in_function":0,"c_code":"void f(){}"}]}"#;
+        let reply: BridgeReply = serde_json::from_str(legacy).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.bridge_hash, None);
+        assert_eq!(reply.results.len(), 1);
+        assert!(!reply.results[0].needs_pdata);
+        assert!(reply.results[0].lines.is_empty());
+        assert_eq!(reply.results[0].nearest_line, None);
+        assert_eq!(reply.results[0].nearest_kind, None);
     }
 }

@@ -10,7 +10,7 @@ Every speed-up in Harmony preserves the game's exact answers ([ADR speed-ups-pre
 ## Steps
 
 1. **Measure uninstrumented first.**
-   - Run an isolated test game via [game-test](../game-test/SKILL.md) and sample the target flow with `cargo xtask profile --test-game <owner>` (200 Hz, no `dev.toml` hooks).
+   - Run an isolated test game in exclusive mode (`cargo xtask game start --exclusive ...`, or wrap multi-launch scripts in `cargo xtask game exclusive --owner <name> -- <cmd...>`) via [game-test](../game-test/SKILL.md) and sample the target flow with `cargo xtask profile --test-game <owner>` (200 Hz, no `dev.toml` hooks).
    - Cover the inputs that actually hurt: cold vs. warm caches, large scale (many saves, late-game year, heavy mods), and repeated transitions (such as switching from one loaded save to another).
    - Inspect both `eu4.exe` and `eu4_harmony_core.dll` stacks. Resolve `eu4_harmony_core.dll` RVAs against the local PDB before assuming the cost belongs to vanilla.
    - Done when every major hotspot accounting for the target wall time is identified by RVA or symbol and attributed to a concrete phase.
@@ -37,7 +37,7 @@ Every speed-up in Harmony preserves the game's exact answers ([ADR speed-ups-pre
 5. **Implement, check equivalence, and A/B measure.**
    - Implement the speed-up in `core/speed/src/` and register it in `core/speed/src/lib.rs` (`ALL`, which `core/app/src/speed_registry.rs` composes automatically) with a toggleable name so a developer build can switch back to the game's own path via `game-paths`.
    - Where the computation produces comparable answers, add a `checked` mode that runs the full accelerated path and compares every answer against the game's own path (`cargo xtask scenario checked`); keep every accelerated path active under `checked` rather than bypassing complex cases. For speed-ups outside simulation answers (startup caching, save I/O, presentation concurrency), verify with end-to-end state checks and native read/write analysis.
-   - Run matched alternating A/B runs (`game-paths` on vs. off across independent windows, not consecutive correlated days as independent samples) under identical saves, cache warmth, and load, covering both light/vanilla and heavy/late-game workloads to confirm net wall-time gain without light-load regression.
+   - Run matched alternating A/B runs (`game-paths` on vs. off across independent windows, not consecutive correlated days as independent samples) inside one exclusive scope (`cargo xtask game exclusive --owner <name> -- <script>` or `cargo xtask scenario perf`) under identical saves, cache warmth, and load, covering both light/vanilla and heavy/late-game workloads to confirm net wall-time gain without light-load regression.
    - Confirm bounded memory across repeated world resets and worker-pool threads, and pass `cargo xtask offline-check` plus the standard build, test, and clippy suite.
    - Done when `checked` passes with zero differences across every accelerated path, offline checks pass, memory stays bounded across world resets, and matched alternating A/B runs confirm the gain.
 

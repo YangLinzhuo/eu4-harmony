@@ -80,3 +80,31 @@ None of these alone is the game's own test for accepting an order: the move `0xd
 - **A province's units** are a list at `+0x350` (`objects::list`: nodes with the unit at `+0`, the next node at `+0x10`). The framework reads it only for a province not hidden, and never reads anything of a unit in a hidden one: not its ID, owner, size or location. It skips fleets (`0x1cca7e0`), refuses anything else that is not an army or not located there (`+0xe8`), stops at a loop, and reads the head and the fog bits again at the end: a change fails the read.
 - **What the army snapshot takes from these notes**: retreating, either byte `+0x203` or `+0x204` (`0xd4fd28`); its regiments, a vector of pointers at `+0x30` (`0xd3ace9`), counted, not weighed; exiled, as `0x99ca0` answers it: for an army (method `+0x80`) whose owner tag is valid, not kind 7 and not a special country, the byte at `+0x207`, otherwise false (`0x99cb6`; `0x1a2280` takes its exile branch on it, with the key `EXILED_ACCESS` at `0x1c41d98`).
 - **Not which armies the player sees**: which provinces have been discovered (the bit array at `+0x5e0`, above), the battle sides of `0xd41870`, and the map's coloring. The world's armies as a whole are not the visible ones either.
+
+## Location and exile changes
+
+The location setter `0xd3fd30` removes the unit from its former province and writes the destination at `+0xe8` before registering it there. It can also move other units through the virtual location setter. A remaining route at return distinguishes an intermediate move from arrival. The shared leader setter `0xd405b0` maintains the back-reference used to distinguish a real assignment from the null leader.
+
+The exile setter `0xd4bab0` changes the army flag at `+0x207`. Movement can bypass it. Both `0xd3e110` and `0xd51520` call `0xd4bbf0`, which tests that flag and writes a word of 1 at `+0x206` when set. This clears the high byte and resets two movement fields before refreshing the army.
+
+## Registration, transport and retreat
+
+Both army constructors (`0x1a20a0` and `0x1a21a0`) precede country registration at `0x33f250`. The first can run before ID assignment. Match the first registration by object identity within the frame. Transfer can register the same army again. The combat paths into world removal at `0x21eebb`, `0x21f45b` and `0x23a7df` distinguish a casualty from an unrelated removal while retreating. Rebel placement reaches `0xa9c77c` with the province at the placement site. A rebel army does not identify a playable country.
+
+Embarking writes the transport pointer at `0x90adc5` and disembarking clears it at `0x90ae8d`. Moving between two non-null pointers leaves the army embarked.
+
+The two bytes at unit +0x203 and +0x204 together determine retreat. A change from either bit set to both clear ends a retreat. Multiple writes can belong to one operation.
+
+- Defeat sets the second byte at `0x21edd6` or `0x21ee53` before the paired stores at `0x21ee03` or `0x21ee77`. Loss of the transport reaches `0x90f0e9`. Faction changes reach `0xa9e29e` and `0xaa4666`.
+- The two branches at `0xd4a4b4` and `0xd4a4c4` assign both bytes. A follower can change only its second byte at `0xd4a53a`. Other setters of the second byte are `0xd6b9f0` (set) and `0xd4f106` (clear).
+- The reset at `0xd3e989` and arrival at `0xd52a55` clear both bytes. A second reset is silent.
+
+## Splitting, merging and disbanding
+
+The split, merge and disband orders at `0xd63b90`, `0xd60020` and `0xd5f1b0` can act on armies created earlier the same day. The unit factory at `0xd5c920` registers an empty child. At placement (`0x247c89`) both armies must have regiments. Detaching a troop type also uses this sequence. A merge removes each consumed unit at `0xd60897`. At `0xd6089c` R12 holds the survivor and RSI the next input node. The loop skips missing IDs, mercenary companies and the survivor itself. The last successful removal can therefore precede the end of the input list. Remember one successful land removal until this invocation returns.
+
+An explicit whole-unit disband calls world removal at `0xd5f8d6`. The effects `disband_all_units` and `disband_all_regiments` call it at `0x648608` and `0x648f91`, once per affected unit. The latter selects land units. The ship-only effect uses `0x648ab1`. Only the former owner's roster is safe to read on return. The `kill_units` effect instead detaches individual subunits at `0x696cb9` and can remove the empty unit at `0x696d0a`.
+
+The individual `disband_regiment` order reads a `sub_unit` ID at `0xd5fd50`, checks the parent unit at `0xd5fe30` and detaches the selected regiment at `0xd5fc4d`. Transfers also detach regiments. Moving a single regiment to a new army in the interface and disbanding that army takes the whole-unit path. The shared detachment routine `0xd3f7b0` receives the unit and regiment. Check the disband caller and the regiment's absence on return.
+
+At `0x2522f4` military construction has added a regiment or a ship. Only a fleet as recipient establishes ship completion.

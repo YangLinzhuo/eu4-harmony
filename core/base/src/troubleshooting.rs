@@ -701,6 +701,7 @@ fn pack() -> crate::Result<(PathBuf, u64)> {
         t
     };
     let now = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    crate::report::write();
     crate::log::checkpoint();
     let mut summary = about(&user, &now);
     let (mut sources, omitted_crashes) = sources(&user)?;

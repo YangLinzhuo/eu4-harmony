@@ -8,11 +8,26 @@ use eu4_harmony_steam_ugc::{
     create_and_upload, inspect_item, normalize_description, parse_descriptor_tags, sync_page as sync_workshop_page, upload_existing, workshop_item_url,
     ConsoleObserver, CreateRequest, LocalizedText, PageSpec, SteamUgc, SyncPageRequest, UploadRequest, Visibility, STEAM_TITLE_MAX_BYTES,
 };
+use serde::Deserialize;
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
+
+/// Default GitHub repository whose published release ZIP supplies the exact
+/// binaries for public Steam Workshop uploads.
+const DEFAULT_GITHUB_REPO: &str = "KisinTheFlame/eu4-harmony";
+
+/// Stamp source marker indicating the packed public Workshop folder came
+/// byte-for-byte from a published GitHub Release framework ZIP.
+const SOURCE_GITHUB_RELEASE: &str = "github-release";
+
+/// Stamp source marker indicating the packed Workshop folder came from a local
+/// `cargo xtask release` build.
+const SOURCE_LOCAL_BUILD: &str = "local-build";
 
 /// Steam language names for Harmony's localized Workshop pages, matching both
 /// `workshop/description.<lang>.bbcode` and `ISteamUGC::SetItemUpdateLanguage`.
@@ -264,27 +279,271 @@ pub fn pack(built: &Path, channel: Channel) -> Result<()> {
     write(&item.join("descriptor.mod"), &descriptor(&template, version(), channel_id(channel)?, channel))?;
     let thumbnail = cover_image(channel)?;
     copy(&thumbnail, &item.join("thumbnail.png"))?;
-    write(&out.join(channel.stamp_name()), &commit_stamp()?)?;
+    write(&out.join(channel.stamp_name()), &commit_stamp(SOURCE_LOCAL_BUILD)?)?;
     println!("packed {} channel for the Workshop:\n  {}", channel.as_str(), item.display());
     Ok(())
 }
 
-/// The commit HEAD names, and whether the checkout has changes besides.
-fn commit_stamp() -> Result<String> {
-    let head = git(&["rev-parse", "HEAD"])?;
-    let clean = git(&["status", "--porcelain"])?.is_empty();
-    Ok(format!("{head}{}\n", if clean { "" } else { " dirty" }))
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    target_commitish: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<GitHubAsset>,
 }
 
-/// `cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--game-dir <dir>]`.
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    state: String,
+    browser_download_url: String,
+}
+
+/// Validates a GitHub Release response against the checked local release
+/// metadata and returns the matching framework archive's download URL.
+fn select_release_asset_url(release: &GitHubRelease, expected_tag: &str, expected_commit: &str, expected_asset: &str) -> Result<String> {
+    if release.draft || release.prerelease {
+        return Err(format!("GitHub Release {} is draft or prerelease; refusing to pack it for the public Workshop", release.tag_name));
+    }
+    if release.tag_name != expected_tag {
+        return Err(format!("GitHub Release tag {:?} does not match expected {expected_tag:?}", release.tag_name));
+    }
+    if release.target_commitish != expected_commit {
+        return Err(format!("GitHub Release {expected_tag} points to commit {}, expected {expected_commit}", release.target_commitish));
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == expected_asset)
+        .ok_or_else(|| format!("GitHub Release {expected_tag} has no asset named {expected_asset:?}"))?;
+    if asset.state != "uploaded" || asset.browser_download_url.is_empty() {
+        return Err(format!("GitHub Release asset {expected_asset:?} is not uploaded (state {:?})", asset.state));
+    }
+    Ok(asset.browser_download_url.clone())
+}
+
+fn github_token() -> Option<String> {
+    std::env::var("GH_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("GITHUB_TOKEN").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
+fn validate_repo_slug(slug: &str) -> Result<()> {
+    let valid_part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let Some((owner, name)) = slug.split_once('/') else {
+        return Err(format!("invalid GitHub repository {slug:?}: expected owner/name"));
+    };
+    if !valid_part(owner) || !valid_part(name) || name.contains('/') {
+        return Err(format!("invalid GitHub repository {slug:?}: expected owner/name"));
+    }
+    Ok(())
+}
+
+fn download_github_release_archive(repo_slug: &str, tag: &str, commit: &str, asset_name: &str, dest_zip: &Path) -> Result<()> {
+    validate_repo_slug(repo_slug)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("tokio runtime: {e}"))?;
+    let client = {
+        let _guard = runtime.handle().enter();
+        reqwest::Client::builder()
+            .user_agent(concat!("eu4-harmony-xtask/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|e| format!("http client: {e}"))?
+    };
+    let token = github_token();
+    let api_url = format!("https://api.github.com/repos/{repo_slug}/releases/tags/{tag}");
+    let release: GitHubRelease = runtime.block_on(async {
+        let mut req = client.get(&api_url).header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(tok) = &token {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.map_err(|e| format!("GET {api_url}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("GET {api_url} failed with HTTP {}", resp.status()));
+        }
+        let body = resp.text().await.map_err(|e| format!("read {api_url}: {e}"))?;
+        serde_json::from_str::<GitHubRelease>(&body).map_err(|e| format!("parse {api_url}: {e}"))
+    })?;
+    let download_url = select_release_asset_url(&release, tag, commit, asset_name)?;
+    if let Some(parent) = dest_zip.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+    }
+    let part = dest_zip.with_extension("zip.part");
+    let _ = fs::remove_file(&part);
+    println!("downloading {asset_name} from GitHub Release {tag}...");
+    let dl_result = runtime.block_on(async {
+        let mut resp = client.get(&download_url).send().await.map_err(|e| format!("GET {download_url}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("GET {download_url} failed with HTTP {}", resp.status()));
+        }
+        let mut file = fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("read {download_url}: {e}"))? {
+            file.write_all(&chunk).map_err(|e| format!("write {}: {e}", part.display()))?;
+        }
+        file.flush().map_err(|e| format!("flush {}: {e}", part.display()))
+    });
+    if let Err(e) = dl_result {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    if dest_zip.exists() {
+        fs::remove_file(dest_zip).map_err(|e| format!("cannot replace {}: {e}", dest_zip.display()))?;
+    }
+    fs::rename(&part, dest_zip).map_err(|e| format!("cannot move {} to {}: {e}", part.display(), dest_zip.display()))
+}
+
+fn validate_archive_listing(zip: &Path, listing: &str) -> Result<Vec<String>> {
+    let mut actual = Vec::new();
+    for raw in listing.lines() {
+        let entry = raw.trim().replace('\\', "/");
+        if entry.is_empty() {
+            continue;
+        }
+        // Validate every archive entry — including directory entries — before
+        // filtering out trailing-slash directories.
+        if entry.starts_with('/') || entry.contains(':') || entry.split('/').any(|seg| seg == "..") {
+            return Err(format!("{} contains unsafe path {entry:?}", zip.display()));
+        }
+        if entry.ends_with('/') {
+            continue;
+        }
+        if entry.to_ascii_lowercase().ends_with(".exe") {
+            return Err(format!("{} must not contain executables ({entry:?})", zip.display()));
+        }
+        actual.push(entry);
+    }
+    Ok(actual)
+}
+
+/// Validates and unpacks a GitHub Release framework archive (`eu4-harmony-<version>-windows-x64.zip`)
+/// into `dest`, verifying the exact expected file set (no `.exe`, symlinks, or
+/// extra files) and — when `expected_version` is given — checking PE invariants
+/// and `ProductVersion` on the unpacked core and crash-dump DLLs.
+fn unpack_framework_archive(zip: &Path, dest: &Path, expected_version: Option<&str>) -> Result<()> {
+    if !zip.is_file() {
+        return Err(format!("release archive {} does not exist", zip.display()));
+    }
+    let listing = crate::files::tar().arg("-t").arg("-f").arg(zip).output().map_err(|e| format!("cannot list {}: {e}", zip.display()))?;
+    if !listing.status.success() {
+        return Err(format!("cannot list {}: {}", zip.display(), String::from_utf8_lossy(&listing.stderr).trim()));
+    }
+    let mut actual = validate_archive_listing(zip, &String::from_utf8_lossy(&listing.stdout))?;
+    let mut expected: Vec<String> = crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS).map(|(_, rel)| rel.replace('\\', "/")).collect();
+    actual.sort();
+    expected.sort();
+    if actual != expected {
+        return Err(format!("{} has unexpected contents: {actual:?}, expected {expected:?}", zip.display()));
+    }
+
+    if dest.exists() {
+        fs::remove_dir_all(dest).map_err(|e| format!("cannot remove {}: {e}", dest.display()))?;
+    }
+    fs::create_dir_all(dest).map_err(|e| format!("cannot make {}: {e}", dest.display()))?;
+    let mut extract = crate::files::tar();
+    extract.arg("-x").arg("-f").arg(zip).arg("-C").arg(dest);
+    crate::run(extract, "tar")?;
+
+    for (_, rel) in crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS) {
+        let p = dest.join(rel);
+        let ok = fs::symlink_metadata(&p).is_ok_and(|m| {
+            #[cfg(windows)]
+            let reparse = {
+                use std::os::windows::fs::MetadataExt;
+                m.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = m.file_type().is_symlink();
+            m.is_file() && !reparse && m.len() > 0
+        });
+        if !ok {
+            return Err(format!("unpacked {} is missing, empty, or a symlink/reparse point", p.display()));
+        }
+    }
+    if let Some(expected_ver) = expected_version {
+        crate::files::verify_framework_layout_binaries(dest)?;
+        let (core_name, core_rel) = crate::files::GAME_FILES[1];
+        let core_path = dest.join(core_rel);
+        let actual_ver = eu4_harmony_folders::peer_loaders::read_version_string(&core_path, "ProductVersion");
+        if actual_ver.as_deref() != Some(expected_ver) {
+            return Err(format!("{core_name} in {} reports ProductVersion {actual_ver:?}, expected {expected_ver:?}", zip.display()));
+        }
+    }
+    Ok(())
+}
+
+/// `cargo xtask workshop-pack-release [--archive <zip>] [--repo <owner/name>]`:
+/// Packs `target\workshop\harmony\` directly from the published GitHub Release
+/// framework ZIP so Steam Workshop and GitHub Release ship byte-identical DLLs.
+pub fn pack_from_release(args: &Args) -> Result<()> {
+    let version = version();
+    let tag = format!("v{version}");
+    let checked = crate::release::check(&repo(), Some(&tag), None)?;
+    let archive_path = match args.value("archive") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let repo_slug = args.value("repo").unwrap_or(DEFAULT_GITHUB_REPO);
+            let dest = repo().join("target").join("dist").join("github").join(&checked.framework_asset);
+            download_github_release_archive(repo_slug, &checked.tag, &checked.commit, &checked.framework_asset, &dest)?;
+            dest
+        }
+    };
+
+    let out = packed();
+    let item = out.join(Channel::Public.item_dir_name());
+    let staging = out.join(format!("harmony-staging-{}", std::process::id()));
+    let result = (|| -> Result<()> {
+        unpack_framework_archive(&archive_path, &staging, Some(version))?;
+        let template = sources().join("descriptor.mod");
+        let template = fs::read_to_string(&template).map_err(|e| format!("cannot read {}: {e}", template.display()))?;
+        write(&staging.join("descriptor.mod"), &descriptor(&template, version, channel_id(Channel::Public)?, Channel::Public))?;
+        let thumbnail = cover_image(Channel::Public)?;
+        copy(&thumbnail, &staging.join("thumbnail.png"))?;
+        if item.exists() {
+            fs::remove_dir_all(&item).map_err(|e| format!("cannot remove {}: {e}", item.display()))?;
+        }
+        fs::rename(&staging, &item).map_err(|e| format!("cannot move {} to {}: {e}", staging.display(), item.display()))?;
+        write(&out.join(Channel::Public.stamp_name()), &format!("{}\nsource={SOURCE_GITHUB_RELEASE}\n", checked.commit))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result?;
+    println!("packed public Workshop channel from GitHub Release {} ({}):\n  {}", checked.tag, archive_path.display(), item.display());
+    Ok(())
+}
+
+/// The commit HEAD names, whether the checkout has changes besides, and the
+/// build provenance (`local-build` or `github-release`).
+fn commit_stamp(source: &str) -> Result<String> {
+    let head = git(&["rev-parse", "HEAD"])?;
+    let clean = git(&["status", "--porcelain"])?.is_empty();
+    Ok(format!("{head}{}\nsource={source}\n", if clean { "" } else { " dirty" }))
+}
+
+fn parse_stamp(stamp: &str) -> (&str, Option<&str>) {
+    let mut lines = stamp.lines();
+    let commit = lines.next().map(str::trim).unwrap_or("");
+    let source = lines.find_map(|line| line.trim().strip_prefix("source="));
+    (commit, source)
+}
+
+/// `cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--allow-local-build] [--game-dir <dir>]`.
 pub fn upload(args: &Args) -> Result<()> {
     let channel = Channel::parse(args.value("channel"))?;
     let creating = args.flag("create");
     let sync_page = args.flag("sync-page");
     let allow_branch = args.flag("allow-branch");
+    let allow_local_build = args.flag("allow-local-build");
     let visibility = args.value("visibility").map(Visibility::parse).transpose()?;
     if allow_branch && channel != Channel::Beta {
         return Err("--allow-branch is only valid with --channel beta".into());
+    }
+    if allow_local_build && channel != Channel::Public {
+        return Err("--allow-local-build is only valid with --channel public".into());
     }
     if args.value("note").is_some() && channel != Channel::Beta {
         return Err("--note is only valid with --channel beta (public uploads take their change note from CHANGELOG.md)".into());
@@ -294,7 +553,11 @@ pub fn upload(args: &Args) -> Result<()> {
     let item = out.join(channel.item_dir_name());
     let thumbnail = item.join("thumbnail.png");
     if !item.join("descriptor.mod").is_file() || !thumbnail.is_file() {
-        return Err(format!("nothing packed in {}: run `cargo xtask release{}`", item.display(), channel.flag()));
+        let hint = match channel {
+            Channel::Public if !creating => "cargo xtask workshop-pack-release".to_string(),
+            _ => format!("cargo xtask release{}", channel.flag()),
+        };
+        return Err(format!("nothing packed in {}: run `{hint}`", item.display()));
     }
 
     let id = channel_id(channel)?;
@@ -313,7 +576,7 @@ pub fn upload(args: &Args) -> Result<()> {
             ));
         }
         match channel {
-            Channel::Public => ready_to_update_public(&item, id)?,
+            Channel::Public => ready_to_update_public(&item, id, allow_local_build)?,
             Channel::Beta => ready_to_update_beta(&item, id, args.value("note"), allow_branch)?,
         }
     };
@@ -349,11 +612,14 @@ pub fn upload(args: &Args) -> Result<()> {
             &mut observer,
         )?;
         let new_id = report.published_file_id;
-        let flag = channel.flag();
+        let next_steps = match channel {
+            Channel::Public => "  python workshop/media/build.py\n  cargo xtask workshop-pack-release\n  cargo xtask workshop-upload",
+            Channel::Beta => "  python workshop/media/build.py\n  cargo xtask release --channel beta\n  cargo xtask workshop-upload --channel beta",
+        };
         println!(
             "created Harmony's {} item {new_id} ({}): {}\n\
-             recorded as {} in workshop/item.toml. Next: commit it, merge it into master, then run\n  \
-             python workshop/media/build.py\n  cargo xtask release{flag}\n  cargo xtask workshop-upload{flag}\n\
+             recorded as {} in workshop/item.toml. Next: commit it, merge it (and publish the GitHub Release for public), then run\n\
+             {next_steps}\n\
              so that the proxy is built with the id and the item holds it.",
             channel.as_str(),
             Visibility::label(report.visibility as i32),
@@ -427,13 +693,14 @@ pub fn status(args: &Args) -> Result<()> {
 }
 
 /// Checks that the packed public item matches this clean tagged release
-/// (merged into `origin/release/X.Y.x`, or `origin/master` for retired lines);
+/// (merged into `origin/release/X.Y.x`, or `origin/master` for retired lines)
+/// and came from the published GitHub Release ZIP (unless `allow_local_build`);
 /// returns its change note from `CHANGELOG.md`.
-fn ready_to_update_public(item: &Path, id: u64) -> Result<String> {
+fn ready_to_update_public(item: &Path, id: u64, allow_local_build: bool) -> Result<String> {
     let version = version();
     let release = crate::release::check(&repo(), Some(&format!("v{version}")), None)?;
     let packed_from = fs::read_to_string(packed().join(Channel::Public.stamp_name())).unwrap_or_default();
-    validate_packed(item, &packed_from, version, &release.commit, id, Channel::Public)?;
+    validate_packed(item, &packed_from, version, &release.commit, id, Channel::Public, allow_local_build)?;
     Ok(change_note(&release.notes))
 }
 
@@ -458,7 +725,7 @@ fn ready_to_update_beta(item: &Path, id: u64, note: Option<&str>, allow_branch: 
         }
     }
     let packed_from = fs::read_to_string(packed().join(Channel::Beta.stamp_name())).unwrap_or_default();
-    validate_packed(item, &packed_from, version, &commit, id, Channel::Beta)?;
+    validate_packed(item, &packed_from, version, &commit, id, Channel::Beta, true)?;
     let text = match note.map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => custom.to_string(),
         None => {
@@ -475,17 +742,28 @@ fn ready_to_update_beta(item: &Path, id: u64, note: Option<&str>, allow_branch: 
     Ok(change_note(&text))
 }
 
-/// The packed item still belongs to this clean source, version, channel and
-/// item. Kept separate from Steam calls so refusals can be checked offline.
-fn validate_packed(item: &Path, packed_from: &str, version: &str, commit: &str, id: u64, channel: Channel) -> Result<()> {
-    let flag = channel.flag();
-    if packed_from.trim() != commit {
-        return Err(format!("the packed item is not from this commit, or was packed with changes: run `cargo xtask release{flag}` again"));
+/// The packed item still belongs to this clean source, version, channel,
+/// provenance and item. Kept separate from Steam calls so refusals can be
+/// checked offline.
+fn validate_packed(item: &Path, packed_from: &str, version: &str, commit: &str, id: u64, channel: Channel, allow_local_build: bool) -> Result<()> {
+    let (stamped_commit, source) = parse_stamp(packed_from);
+    let repack_cmd = match channel {
+        Channel::Public => "cargo xtask workshop-pack-release".to_string(),
+        Channel::Beta => format!("cargo xtask release{}", channel.flag()),
+    };
+    if stamped_commit != commit {
+        return Err(format!("the packed item is not from this commit, or was packed with changes: run `{repack_cmd}` again"));
+    }
+    if channel == Channel::Public && !allow_local_build && source != Some(SOURCE_GITHUB_RELEASE) {
+        return Err(
+            "the packed public item came from a local build instead of the published GitHub Release ZIP; run `cargo xtask workshop-pack-release` so Steam Workshop and GitHub Release ship identical binaries (or pass --allow-local-build to override)"
+                .into(),
+        );
     }
     let descriptor = fs::read_to_string(item.join("descriptor.mod")).map_err(|e| format!("cannot read the packed descriptor: {e}"))?;
     let has = |field: &str| descriptor.lines().any(|line| line.trim() == field);
     if !has(&format!("version=\"{version}\"")) || !has(&format!("remote_file_id=\"{id}\"")) || !has(&format!("name=\"{}\"", channel.descriptor_name())) {
-        return Err(format!("the packed descriptor is not this version's, channel's or item's: run `cargo xtask release{flag}` again"));
+        return Err(format!("the packed descriptor is not this version's, channel's or item's: run `{repack_cmd}` again"));
     }
     Ok(())
 }
@@ -639,15 +917,83 @@ mod tests {
         let item = std::env::temp_dir().join(format!("harmony-workshop-validation-{}", std::process::id()));
         fs::create_dir_all(&item).unwrap();
         fs::write(item.join("descriptor.mod"), "name=\"Harmony\"\nversion=\"0.2.0\"\nremote_file_id=\"123\"\n").unwrap();
-        assert!(validate_packed(&item, "commit\n", "0.2.0", "commit", 123, Channel::Public).is_ok());
-        assert!(validate_packed(&item, "commit\n", "0.2.0", "commit", 123, Channel::Beta).is_err(), "channel name mismatch");
-        assert!(validate_packed(&item, "commit dirty\n", "0.2.0", "commit", 123, Channel::Public).unwrap_err().contains("packed item"));
-        assert!(validate_packed(&item, "older\n", "0.2.0", "commit", 123, Channel::Public).is_err());
-        assert!(validate_packed(&item, "commit\n", "0.2.1", "commit", 123, Channel::Public).unwrap_err().contains("packed descriptor"));
-        assert!(validate_packed(&item, "commit\n", "0.2.0", "commit", 456, Channel::Public).is_err());
+        let gh_stamp = "commit\nsource=github-release\n";
+        let local_stamp = "commit\nsource=local-build\n";
+        assert!(validate_packed(&item, gh_stamp, "0.2.0", "commit", 123, Channel::Public, false).is_ok());
+        assert!(validate_packed(&item, local_stamp, "0.2.0", "commit", 123, Channel::Public, false).unwrap_err().contains("GitHub Release"));
+        assert!(validate_packed(&item, local_stamp, "0.2.0", "commit", 123, Channel::Public, true).is_ok());
+        assert!(validate_packed(&item, gh_stamp, "0.2.0", "commit", 123, Channel::Beta, true).is_err(), "channel name mismatch");
+        assert!(validate_packed(&item, "commit dirty\nsource=github-release\n", "0.2.0", "commit", 123, Channel::Public, false)
+            .unwrap_err()
+            .contains("packed item"));
+        assert!(validate_packed(&item, "older\nsource=github-release\n", "0.2.0", "commit", 123, Channel::Public, false).is_err());
+        assert!(validate_packed(&item, gh_stamp, "0.2.1", "commit", 123, Channel::Public, false).unwrap_err().contains("packed descriptor"));
+        assert!(validate_packed(&item, gh_stamp, "0.2.0", "commit", 456, Channel::Public, false).is_err());
         fs::write(item.join("descriptor.mod"), "name=\"Harmony (Beta)\"\nversion=\"0.2.0\"\nremote_file_id=\"3837775887\"\n").unwrap();
-        assert!(validate_packed(&item, "commit\n", "0.2.0", "commit", 3837775887, Channel::Beta).is_ok());
+        assert!(validate_packed(&item, local_stamp, "0.2.0", "commit", 3837775887, Channel::Beta, true).is_ok());
         fs::remove_dir_all(item).unwrap();
+    }
+
+    #[test]
+    fn release_asset_selection_and_archive_unpacking_enforce_exact_contents() {
+        let valid_release = GitHubRelease {
+            tag_name: "v1.4.3".into(),
+            target_commitish: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![GitHubAsset {
+                name: "eu4-harmony-1.4.3-windows-x64.zip".into(),
+                state: "uploaded".into(),
+                browser_download_url: "https://example.invalid/fw.zip".into(),
+            }],
+        };
+        assert_eq!(
+            select_release_asset_url(&valid_release, "v1.4.3", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "eu4-harmony-1.4.3-windows-x64.zip").unwrap(),
+            "https://example.invalid/fw.zip"
+        );
+        let wrong_commit = GitHubRelease { target_commitish: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(), ..valid_release };
+        assert!(select_release_asset_url(&wrong_commit, "v1.4.3", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "eu4-harmony-1.4.3-windows-x64.zip")
+            .unwrap_err()
+            .contains("points to commit"));
+
+        // Pack a valid framework ZIP with tar.exe and verify exact unpacking.
+        let root = std::env::temp_dir().join(format!("harmony-workshop-unpack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("src");
+        let dest = root.join("dest");
+        let zip = root.join("fw.zip");
+        for (_, rel) in crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS) {
+            let p = src.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, format!("payload:{rel}")).unwrap();
+        }
+        let mut pack = crate::files::tar();
+        pack.arg("-a").arg("-c").arg("-f").arg(&zip).arg("-C").arg(&src);
+        pack.args(crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS).map(|(_, rel)| rel));
+        crate::run(pack, "tar").unwrap();
+
+        unpack_framework_archive(&zip, &dest, None).unwrap();
+        for (_, rel) in crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS) {
+            assert_eq!(fs::read_to_string(dest.join(rel)).unwrap(), format!("payload:{rel}"));
+        }
+
+        // Unsafe directory/traversal/drive paths must be rejected before directory filtering.
+        for bad_listing in ["../../evil/\nversion.dll\n", "/abs/path\n", "C:/Windows/version.dll\n"] {
+            assert!(validate_archive_listing(&zip, bad_listing).unwrap_err().contains("unsafe path"));
+        }
+        assert!(validate_repo_slug("KisinTheFlame/eu4-harmony").is_ok());
+        assert!(validate_repo_slug("../evil/repo").is_err());
+        assert!(validate_repo_slug("only-one-part").is_err());
+
+        // Extra executable in the archive must be rejected.
+        let bad_zip = root.join("bad.zip");
+        fs::write(src.join("eu4-harmony.exe"), b"exe").unwrap();
+        let mut bad_pack = crate::files::tar();
+        bad_pack.arg("-a").arg("-c").arg("-f").arg(&bad_zip).arg("-C").arg(&src);
+        bad_pack.args(crate::files::GAME_FILES.into_iter().chain(crate::files::BUNDLED_FONTS).map(|(_, rel)| rel).chain(std::iter::once("eu4-harmony.exe")));
+        crate::run(bad_pack, "tar").unwrap();
+        assert!(unpack_framework_archive(&bad_zip, &dest, None).unwrap_err().contains("executables"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

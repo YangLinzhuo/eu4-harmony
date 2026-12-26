@@ -97,9 +97,21 @@ const TBB_QUEUE_INVALID: usize = 0x110;
 /// World field toggled around mid-day frames (`0x769efb`, `0x769f24`).
 const WORLD_IN_MID_DAY: usize = 0x1e18;
 const IDLER_EVENTS: usize = 0x1208;
-const EVENT_KIND: usize = 0x50;
+const EVENT_LIST_TAIL: usize = 0x08;
+const EVENT_LIST_COUNT: usize = 0x10;
+const EVENT_LIST_ITERATING: usize = 0x14;
+// Corresponds to `MouseInput` (`core/native/src/objects/gui.rs`):
+// `EVENT_ACTION` = `kind`, `EVENT_SUBTYPE` = `button`, `EVENT_KIND` = `device`.
+const EVENT_ACTION: usize = 0x14;
 const EVENT_SUBTYPE: usize = 0x18;
+const EVENT_XREL: usize = 0x28;
+const EVENT_YREL: usize = 0x2c;
+const EVENT_KIND: usize = 0x50;
+const EVENT_HANDLED: usize = 0x54;
+const EVENT_PREV: usize = 0x58;
 const EVENT_NEXT: usize = 0x60;
+const EVENT_PENDING_DELETE: usize = 0x68;
+const EVENT_NODE_SIZE: usize = 0x70;
 const GUI_HOVERED: usize = 0x130;
 const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
 
@@ -263,6 +275,30 @@ fn points() -> Vec<Point> {
             "camera input keyboard event arrow-key check",
         ),
         Point::keep(0x109e83e, "48 8b 43 60 48 8b d8", "camera input event list next pointer").uses(&[EVENT_NEXT]),
+        Point::keep(0x10a87f0, "83 7b 50 00 0f 85 fc 00 00 00 83 7b 14 01", "mouse-motion event kind and action check").uses(&[EVENT_KIND, EVENT_ACTION]),
+        Point::keep(
+            0x109e867,
+            "f6 41 54 01 74 41 80 7f 14 00 74 06 c6 41 68 01 eb 35 48 8b 41 58 48 85 c0 74 04 48 89 58 60 48 85 db 74 04 48 89 43 58 48 3b 0f 75 03 48 89 1f 48 3b 4f 08 75 04 48 89 47 08 ba 70 00 00 00 e8 45 ac 69 00 ff 4f 10",
+            "idler event list unlink, iterating guard, pending-delete flag, node size, and count decrement",
+        )
+        .uses(&[EVENT_HANDLED, EVENT_LIST_ITERATING, EVENT_PENDING_DELETE, EVENT_PREV, EVENT_NEXT, EVENT_LIST_TAIL, EVENT_NODE_SIZE, EVENT_LIST_COUNT]),
+        // In `0x1569c70` (`SDL_MOUSEMOTION`), `[rsp+0x50]` is the stack-built
+        // `SInputEvent` passed to the idler queue (`lea rdx, [rsp+0x50]` at
+        // `0x156a3b7`, with `rbp = rsp + 0x100`): `[rsp+0x3c..0x4c]` loads
+        // `(x, y, xrel, yrel)` from SDL, `[rsp+0x7c]` stores `yrel` (`+0x2c`),
+        // `[rsp+0x74]` stores `(y, xrel)` (`+0x24`, `+0x28`), `[rbp-0x60]`
+        // zeroes `kind` (`+0x50`), and `[rbp-0x5c]` zeroes `u16 handled`
+        // (`+0x54`), split cleanly around `0x156a3a3` (`speed::alert_refresh`).
+        Point::keep(
+            0x156a389,
+            "48 8b 45 78 48 89 44 24 3c 48 8b 45 f8 48 89 44 24 44 8b 44 24 48 89 44 24 7c",
+            "SDL mouse-motion x/y/xrel/yrel load and yrel store at event+0x2c",
+        ),
+        Point::keep(
+            0x156a3b1,
+            "f2 0f 10 4c 24 40 48 8d 54 24 50 49 8b 06 0f 57 c0 f3 0f 7f 44 24 50 49 8b ce c6 44 24 60 00 0f 10 44 24 30 4c 89 65 80 f2 0f 11 4c 24 74 0f 11 44 24 64 44 89 65 98 66 0f 6f 05 10 77 85 00 f3 0f 7f 45 88 44 89 65 a0 66 44 89 65 a4 c6 45 a6 00",
+            "SDL mouse-motion xrel/action/button stores and zeroing of kind and u16 handled",
+        ),
         Point::keep(0x109ebf6, "48 8b 05 f3 a8 2a 01 48 8b 88 30 01 00 00 48 85 c9 74 0b 38 91 8a 00 00 00", "hovered GUI element wheel guard")
             .uses(&[GUI_MANAGER, GUI_HOVERED, GUI_ELEMENT_ALLOWS_WHEEL]),
         Point::keep(0x15801e0, "48 8b 95 18 01 00 00 48 8b 8a 80 00 00 00 90 4c 8b 02 90 48 8b 82 80 00", "local command handler concurrent queue")
@@ -366,6 +402,11 @@ static CAMERA_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 /// Wall-clock delta in seconds (`f32::to_bits()`) fed to `0x109bee0` on full
 /// and L2 frames so camera pan/zoom speed stays strictly 1.0x wall-clock time.
 static CAMERA_LENGTH_VALUE: AtomicU32 = AtomicU32::new(0);
+/// Set by `CAMERA_LENGTH_HOOK` whenever `CInGameIdler::HandleInput` actually
+/// reaches `0x831192` (`CAMERA_UPDATE`); if false when `FrameDtGuards` drops
+/// (e.g. unfocused window or modal blocking the camera), `CAMERA_CLOCK` resets
+/// instead of crediting phantom unpresented `dt`.
+static CAMERA_LENGTH_CONSUMED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Coordinates main-thread frame turns (L1/L2/full), L1 camera routing,
@@ -435,6 +476,7 @@ fn reuse_gui_lists(scene: GuiScene) -> bool {
 
 mid_hook! {
     CAMERA_LENGTH_HOOK(ctx) -> Done = CAMERA_LENGTH_TAKEN => {
+        CAMERA_LENGTH_CONSUMED.store(true, Ordering::Relaxed);
         let bits = if CAMERA_LENGTH_OVERRIDE.load(Ordering::Relaxed) != 0 {
             CAMERA_LENGTH_VALUE.load(Ordering::Relaxed)
         } else {
@@ -933,6 +975,11 @@ fn local_command_queue_nonempty(m: &Memory, session: usize) -> bool {
 unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
     if !on_main() || !drawing_on() || is_normal == 0 {
+        if on_main() {
+            if let Some(idler_obj) = InGameIdler::from_addr(idler) {
+                coalesce_mouse_motion_events(&eu4_harmony_core_native::hooked_memory(), idler_obj.addr() + IDLER_EVENTS);
+            }
+        }
         unsafe { orig(idler, is_normal) };
         return;
     }
@@ -990,6 +1037,10 @@ impl FrameHost for LiveHost<'_> {
         wait_for_l1_deadline(until, wake_mode)
     }
 
+    fn coalesce_mouse_motion(&mut self, idler: InGameIdler) {
+        coalesce_mouse_motion_events(self.m, idler.addr() + IDLER_EVENTS);
+    }
+
     fn read_l1_camera_state(&self, idler: InGameIdler, can_live_hit_test: bool) -> Option<L1CameraState> {
         let read = || -> eu4_harmony_core_base::Result<L1CameraState> {
             let idler_addr = idler.addr();
@@ -1033,6 +1084,10 @@ impl FrameHost for LiveHost<'_> {
 
     fn reset_camera_dt(&mut self) {
         staged::reset_camera_dt();
+    }
+
+    fn note_camera_step_unpresented(&mut self) {
+        staged::note_camera_step_unpresented();
     }
 
     fn run_camera_update_l1(&mut self, idler: InGameIdler, suppress_events: bool) {
@@ -1133,11 +1188,12 @@ impl FrameHost for LiveHost<'_> {
         let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[saved_rand]);
     }
 
-    fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8) {
+    fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8, likely_unpresented: bool) {
         if let Some(orig) = self.orig {
+            coalesce_mouse_motion_events(self.m, idler.addr() + IDLER_EVENTS);
             refresh_gui_hits_for_wheel(self.m, idler);
             let capture_for_l1 = TURN.with(FrameTurnCoordinator::should_stage_draw);
-            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
+            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, &CAMERA_LENGTH_CONSUMED, capture_for_l1, likely_unpresented);
             unsafe { orig(idler.addr(), is_normal) };
         }
     }
@@ -1166,6 +1222,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn draw_staged_full(&mut self, idler: InGameIdler, draw_started: Instant) {
+        staged::confirm_camera_step_presented();
         let seq = staged::prepared_seq();
         let length = MAIN_LOOP.with(|s| {
             let mut s = s.borrow_mut();
@@ -1241,6 +1298,119 @@ fn frame_draws(idler: usize) {
 /// An empty event list handed to `CAMERA_UPDATE` when a GUI element or focused
 /// edit box needs the pending wheel/arrow event instead of the L1 map camera.
 static NO_EVENTS: [usize; 2] = [0, 0];
+
+fn is_unhandled_mouse_motion(m: &Memory, node: usize) -> bool {
+    m.i32(node + EVENT_KIND).is_ok_and(|k| k == 0)
+        && m.i32(node + EVENT_ACTION).is_ok_and(|a| a == 1)
+        && m.i32(node + EVENT_SUBTYPE).is_ok_and(|s| s == 0)
+        && m.u16(node + EVENT_HANDLED).is_ok_and(|h| h == 0)
+        && m.u8(node + EVENT_PENDING_DELETE).is_ok_and(|d| d == 0)
+}
+
+/// Collapses contiguous runs of unhandled `SDL_MOUSEMOTION` nodes in the
+/// in-game idler's pending event list (`idler + 0x1208`) down to the latest
+/// node in each run, summing `xrel`/`yrel` into the kept tail node and freeing
+/// dropped predecessors via `free_node`.
+///
+/// Preserves all non-motion events (clicks, button presses/releases, wheel,
+/// keyboard, touch) and already-handled motion nodes in exact relative order,
+/// and refuses to mutate the list while its re-entrancy `iterating` flag
+/// (`+0x14`) is non-zero or any list invariant is violated.
+fn coalesce_mouse_motion_events_with(m: &Memory, events_addr: usize, mut free_node: impl FnMut(usize)) -> usize {
+    const MAX_VISITED: usize = 65_536;
+    if m.u8(events_addr + EVENT_LIST_ITERATING).unwrap_or(1) != 0 {
+        return 0;
+    }
+    let Ok(mut node) = m.ptr(events_addr) else {
+        return 0;
+    };
+    let mut dropped = 0usize;
+    let mut visited = 0usize;
+    while node != 0 && visited < MAX_VISITED {
+        visited += 1;
+        let Ok(next) = m.ptr(node + EVENT_NEXT) else {
+            break;
+        };
+        if next == 0 || !is_unhandled_mouse_motion(m, node) || !is_unhandled_mouse_motion(m, next) {
+            node = next;
+            continue;
+        }
+        let Ok(prev) = m.ptr(node + EVENT_PREV) else {
+            break;
+        };
+        let Ok(node_xrel) = m.i32(node + EVENT_XREL) else {
+            break;
+        };
+        let Ok(node_yrel) = m.i32(node + EVENT_YREL) else {
+            break;
+        };
+        let Ok(next_xrel) = m.i32(next + EVENT_XREL) else {
+            break;
+        };
+        let Ok(next_yrel) = m.i32(next + EVENT_YREL) else {
+            break;
+        };
+        let Ok(head) = m.ptr(events_addr) else {
+            break;
+        };
+        let Ok(tail) = m.ptr(events_addr + EVENT_LIST_TAIL) else {
+            break;
+        };
+        let Ok(count) = m.i32(events_addr + EVENT_LIST_COUNT) else {
+            break;
+        };
+        if next == node
+            || prev == node
+            || tail == node
+            || count < 2
+            || (prev == 0) != (head == node)
+            || m.ptr(next + EVENT_PREV).unwrap_or(0) != node
+            || (prev != 0 && m.ptr(prev + EVENT_NEXT).unwrap_or(0) != node)
+        {
+            break;
+        }
+
+        // Unlink `node` completely and check every write before committing
+        // accumulated deltas or freeing `node` (restoring links on error).
+        if prev != 0 {
+            if m.write(prev + EVENT_NEXT, &(next as u64).to_le_bytes()).is_err() {
+                break;
+            }
+            if m.write(next + EVENT_PREV, &(prev as u64).to_le_bytes()).is_err() {
+                let _ = m.write(prev + EVENT_NEXT, &(node as u64).to_le_bytes());
+                break;
+            }
+        } else {
+            if m.write(next + EVENT_PREV, &0u64.to_le_bytes()).is_err() {
+                break;
+            }
+            if m.write(events_addr, &(next as u64).to_le_bytes()).is_err() {
+                let _ = m.write(next + EVENT_PREV, &(node as u64).to_le_bytes());
+                break;
+            }
+        }
+        let _ = m.write(events_addr + EVENT_LIST_COUNT, &(count - 1).to_le_bytes());
+        let sum_x = next_xrel.saturating_add(node_xrel);
+        let sum_y = next_yrel.saturating_add(node_yrel);
+        let _ = m.write(next + EVENT_XREL, &sum_x.to_le_bytes());
+        let _ = m.write(next + EVENT_YREL, &sum_y.to_le_bytes());
+        free_node(node);
+        dropped += 1;
+        node = next;
+    }
+    dropped
+}
+
+/// Coalesces redundant queued `SDL_MOUSEMOTION` nodes before L1 scans or
+/// `CInGameIdler::Update` (`0x8137c0`) so high-polling-rate mice do not run
+/// `0x10a87c0`'s full 3D picking raycast once per raw mouse sample.
+fn coalesce_mouse_motion_events(m: &Memory, events_addr: usize) {
+    let _ = coalesce_mouse_motion_events_with(m, events_addr, |node| {
+        if let Err(e) = eu4_harmony_core_native::game_heap::delete(m, node, EVENT_NODE_SIZE) {
+            log!("drawing: failed to free coalesced mouse-motion event {node:#x}: {e}");
+        }
+    });
+}
 
 /// Checks whether the in-game idler's pending event list (`idler + 0x1208`)
 /// contains a mouse-wheel event (`kind == 0`, `subtype == 4`).
@@ -1801,6 +1971,155 @@ mod tests {
         let cycle_head = Object::new(8).u64(0, cycle.at() as u64);
         assert!(!event_list_has_wheel(&m, cycle_head.at()));
         assert!(!event_list_has_arrow(&m, cycle_head.at()));
+    }
+
+    #[test]
+    fn coalesce_mouse_motion_collapses_contiguous_runs_preserves_order_and_guards_iteration() {
+        let m = Memory { base: 0 };
+        let make_node = |kind: i32, action: i32, subtype: i32, xrel: i32, yrel: i32, handled: u16| {
+            let n = Object::new(EVENT_NODE_SIZE)
+                .i32(EVENT_KIND, kind)
+                .i32(EVENT_ACTION, action)
+                .i32(EVENT_SUBTYPE, subtype)
+                .i32(EVENT_XREL, xrel)
+                .i32(EVENT_YREL, yrel);
+            n.set(EVENT_HANDLED, &handled.to_le_bytes());
+            n
+        };
+        let link = |nodes: &[&Object]| {
+            for (i, node) in nodes.iter().enumerate() {
+                let prev = if i == 0 { 0 } else { nodes[i - 1].at() as u64 };
+                let next = if i + 1 == nodes.len() { 0 } else { nodes[i + 1].at() as u64 };
+                node.set(EVENT_PREV, &prev.to_le_bytes());
+                node.set(EVENT_NEXT, &next.to_le_bytes());
+            }
+            let list = Object::new(0x20);
+            list.set(0, &(nodes.first().map_or(0, |n| n.at()) as u64).to_le_bytes());
+            list.set(EVENT_LIST_TAIL, &(nodes.last().map_or(0, |n| n.at()) as u64).to_le_bytes());
+            list.set(EVENT_LIST_COUNT, &(nodes.len() as i32).to_le_bytes());
+            list.set(EVENT_LIST_ITERATING, &[0]);
+            list
+        };
+
+        // 1. Contiguous runs split by a click and a handled motion node:
+        //    [M1, M2, M3, CLICK, M4_HANDLED, M5, M6] -> [M3, CLICK, M4_HANDLED, M6]
+        let m1 = make_node(0, 1, 0, 2, -3, 0);
+        let m2 = make_node(0, 1, 0, 5, 1, 0);
+        let m3 = make_node(0, 1, 0, -1, 4, 0);
+        let click = make_node(0, 3, 1, 0, 0, 0);
+        let m4_handled = make_node(0, 1, 0, 10, 10, 1);
+        let m5 = make_node(0, 1, 0, 7, -2, 0);
+        let m6 = make_node(0, 1, 0, 3, 8, 0);
+        let list = link(&[&m1, &m2, &m3, &click, &m4_handled, &m5, &m6]);
+
+        let mut freed = Vec::new();
+        let dropped = coalesce_mouse_motion_events_with(&m, list.at(), |addr| freed.push(addr));
+        assert_eq!(dropped, 3);
+        assert_eq!(freed, [m1.at(), m2.at(), m5.at()]);
+        assert_eq!(m.ptr(list.at()).unwrap(), m3.at());
+        assert_eq!(m.ptr(list.at() + EVENT_LIST_TAIL).unwrap(), m6.at());
+        assert_eq!(m.i32(list.at() + EVENT_LIST_COUNT).unwrap(), 4);
+        assert_eq!(m.i32(m3.at() + EVENT_XREL).unwrap(), 6);
+        assert_eq!(m.i32(m3.at() + EVENT_YREL).unwrap(), 2);
+        assert_eq!(m.i32(m6.at() + EVENT_XREL).unwrap(), 10);
+        assert_eq!(m.i32(m6.at() + EVENT_YREL).unwrap(), 6);
+
+        // Verify bidirectional links across the surviving nodes.
+        let expected = [m3.at(), click.at(), m4_handled.at(), m6.at()];
+        let mut forward = Vec::new();
+        let mut cur = m.ptr(list.at()).unwrap();
+        while cur != 0 {
+            forward.push(cur);
+            cur = m.ptr(cur + EVENT_NEXT).unwrap();
+        }
+        assert_eq!(forward, expected);
+        let mut backward = Vec::new();
+        let mut cur = m.ptr(list.at() + EVENT_LIST_TAIL).unwrap();
+        while cur != 0 {
+            backward.push(cur);
+            cur = m.ptr(cur + EVENT_PREV).unwrap();
+        }
+        backward.reverse();
+        assert_eq!(backward, expected);
+
+        // 2. Re-entrancy guard (`iterating != 0`) leaves the list untouched.
+        let a = make_node(0, 1, 0, 1, 1, 0);
+        let b = make_node(0, 1, 0, 2, 2, 0);
+        let locked = link(&[&a, &b]);
+        locked.set(EVENT_LIST_ITERATING, &[1]);
+        let mut freed_locked = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, locked.at(), |addr| freed_locked.push(addr)), 0);
+        assert!(freed_locked.is_empty());
+        assert_eq!(m.i32(locked.at() + EVENT_LIST_COUNT).unwrap(), 2);
+
+        // 3. Single motion node is kept untouched.
+        let single = make_node(0, 1, 0, 4, -5, 0);
+        let single_list = link(&[&single]);
+        let mut freed_single = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, single_list.at(), |addr| freed_single.push(addr)), 0);
+        assert!(freed_single.is_empty());
+        assert_eq!(m.i32(single_list.at() + EVENT_LIST_COUNT).unwrap(), 1);
+
+        // 4. Empty list is a safe no-op.
+        let empty_list = link(&[]);
+        let mut freed_empty = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, empty_list.at(), |addr| freed_empty.push(addr)), 0);
+        assert!(freed_empty.is_empty());
+
+        // 5. All-motion list collapses to the final node, preserving its (x, y)
+        //    and saturating extreme xrel/yrel sums.
+        let x1 = make_node(0, 1, 0, i32::MAX, i32::MIN, 0).i32(0x20, 100).i32(0x24, 200);
+        let x2 = make_node(0, 1, 0, 5, -5, 0).i32(0x20, 640).i32(0x24, 360);
+        let all_motion = link(&[&x1, &x2]);
+        let mut freed_all = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, all_motion.at(), |addr| freed_all.push(addr)), 1);
+        assert_eq!(freed_all, [x1.at()]);
+        assert_eq!(m.ptr(all_motion.at()).unwrap(), x2.at());
+        assert_eq!(m.ptr(all_motion.at() + EVENT_LIST_TAIL).unwrap(), x2.at());
+        assert_eq!(m.i32(all_motion.at() + EVENT_LIST_COUNT).unwrap(), 1);
+        assert_eq!(m.i32(x2.at() + 0x20).unwrap(), 640);
+        assert_eq!(m.i32(x2.at() + 0x24).unwrap(), 360);
+        assert_eq!(m.i32(x2.at() + EVENT_XREL).unwrap(), i32::MAX);
+        assert_eq!(m.i32(x2.at() + EVENT_YREL).unwrap(), i32::MIN);
+
+        // 6. Non-coalescable variants (subtype != 0, high byte of u16 handled,
+        //    pending_delete != 0) are left untouched.
+        let sub_nonzero = make_node(0, 1, 1, 1, 1, 0);
+        let hi_handled = make_node(0, 1, 0, 1, 1, 0x0100);
+        let pend_del = make_node(0, 1, 0, 1, 1, 0).u8(EVENT_PENDING_DELETE, 1);
+        let plain = make_node(0, 1, 0, 1, 1, 0);
+        let variants = link(&[&sub_nonzero, &hi_handled, &pend_del, &plain]);
+        let mut freed_var = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, variants.at(), |addr| freed_var.push(addr)), 0);
+        assert!(freed_var.is_empty());
+
+        // 7. Corrupted list invariants (count < 2, tail == node, broken prev)
+        //    abort safely without freeing nodes.
+        let c1 = make_node(0, 1, 0, 1, 1, 0);
+        let c2 = make_node(0, 1, 0, 2, 2, 0);
+        let bad_count = link(&[&c1, &c2]);
+        bad_count.set(EVENT_LIST_COUNT, &1i32.to_le_bytes());
+        let mut freed_bad = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, bad_count.at(), |addr| freed_bad.push(addr)), 0);
+        assert!(freed_bad.is_empty());
+
+        bad_count.set(EVENT_LIST_COUNT, &2i32.to_le_bytes());
+        bad_count.set(EVENT_LIST_TAIL, &(c1.at() as u64).to_le_bytes());
+        assert_eq!(coalesce_mouse_motion_events_with(&m, bad_count.at(), |addr| freed_bad.push(addr)), 0);
+        assert!(freed_bad.is_empty());
+
+        // 8. Coalescing a >256-node motion backlog uncovers a trailing wheel
+        //    event for `event_list_has_wheel`'s 256-node bounded scan.
+        let motions: Vec<Object> = (0..300).map(|_| make_node(0, 1, 0, 1, 0, 0)).collect();
+        let wheel = make_node(0, 3, 4, 0, 0, 0);
+        let mut refs: Vec<&Object> = motions.iter().collect();
+        refs.push(&wheel);
+        let backlog = link(&refs);
+        assert!(!event_list_has_wheel(&m, backlog.at()), "300 motion nodes hide trailing wheel from 256-node scan");
+        let mut freed_backlog = Vec::new();
+        assert_eq!(coalesce_mouse_motion_events_with(&m, backlog.at(), |addr| freed_backlog.push(addr)), 299);
+        assert_eq!(m.i32(backlog.at() + EVENT_LIST_COUNT).unwrap(), 2);
+        assert!(event_list_has_wheel(&m, backlog.at()), "coalescing exposes trailing wheel event");
     }
 
     #[test]

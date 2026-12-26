@@ -1,0 +1,629 @@
+# Deterministic modifier transitions for a 1444 Ottoman start.
+on_new_game = {
+    TUR = {
+        add_country_modifier = { name = qa_short duration = 5 }
+        add_country_modifier = { name = qa_refresh duration = 20 }
+        add_country_modifier = { name = qa_refresh duration = 30 }
+        add_country_modifier = { name = qa_remove duration = -1 }
+    }
+    149 = {
+        add_province_modifier = { name = qa_short duration = 5 }
+        add_province_modifier = { name = qa_refresh duration = 20 }
+        add_province_modifier = { name = qa_remove duration = -1 }
+    }
+    TUR = { change_variable = { which = qa_new_game value = 1 } }
+}
+
+on_save_loaded = {
+    TUR = { change_variable = { which = qa_save_loaded value = 1 } }
+}
+
+on_first_day = {
+    TUR = {
+        remove_country_modifier = qa_remove
+        add_country_modifier = { name = qa_refresh duration = 100 }
+    }
+    149 = {
+        remove_province_modifier = qa_remove
+        # Adding the province modifier again leaves its old expiry intact.
+        remove_province_modifier = qa_refresh
+        add_province_modifier = { name = qa_refresh duration = 100 }
+    }
+    TUR = { change_variable = { which = qa_first_day value = 1 } }
+}
+
+on_global_daily_pulse = {
+    TUR = { change_variable = { which = qa_global_daily_pulse value = 1 } }
+}
+
+on_global_monthly_pulse = {
+    TUR = { change_variable = { which = qa_global_monthly_pulse value = 1 } }
+}
+
+on_global_yearly_pulse = {
+    TUR = { change_variable = { which = qa_global_yearly_pulse value = 1 } }
+}
+
+on_institution_spawned = {
+    TUR = { change_variable = { which = qa_institution_spawned value = 1 } }
+}
+
+on_player_country_changed = {
+    change_variable = { which = qa_player_country_changed value = 1 }
+}
+
+on_daily_pulse = {
+    change_variable = { which = qa_daily_pulse value = 1 }
+}
+
+on_weekly_pulse = {
+    change_variable = { which = qa_weekly_pulse value = 1 }
+}
+
+on_quarterly_pulse = {
+    change_variable = { which = qa_quarterly_pulse value = 1 }
+}
+
+on_merchant_arrived = {
+    change_variable = { which = qa_merchant_arrived value = 1 }
+}
+
+on_advisor_died = {
+    change_variable = { which = qa_advisor_died value = 1 }
+}
+
+on_leader_died = {
+    change_variable = { which = qa_leader_died value = 1 }
+}
+
+on_estate_agenda_started = {
+    change_variable = { which = qa_estate_agenda_started value = 1 }
+}
+
+on_estate_agenda_completed = {
+    change_variable = { which = qa_estate_agenda_completed value = 1 }
+}
+
+on_estate_agenda_failed = {
+    change_variable = { which = qa_estate_agenda_failed value = 1 }
+}
+
+on_ruler_trait_gained = {
+    change_variable = { which = qa_ruler_trait_gained value = 1 }
+}
+
+on_heir_trait_gained = {
+    change_variable = { which = qa_heir_trait_gained value = 1 }
+}
+
+on_disaster_started = {
+    change_variable = { which = qa_disaster_started value = 1 }
+}
+
+on_disaster_ended = {
+    change_variable = { which = qa_disaster_ended value = 1 }
+}
+
+on_disaster_progress_started = {
+    change_variable = { which = qa_disaster_progress_started value = 1 }
+}
+
+on_stability_increased = {
+    change_variable = { which = qa_stability_increased value = 1 }
+}
+
+on_stability_decreased = {
+    change_variable = { which = qa_stability_decreased value = 1 }
+}
+
+on_religious_school_changed = {
+    change_variable = { which = qa_religious_school_changed value = 1 }
+}
+
+on_loan_taken = {
+    change_variable = { which = qa_loan_taken value = 1 }
+}
+
+on_loan_extended = {
+    change_variable = { which = qa_loan_extended value = 1 }
+}
+
+on_rebel_faction_created = {
+    change_variable = { which = qa_rebel_faction_created value = 1 }
+}
+
+on_rebel_faction_removed = {
+    change_variable = { which = qa_rebel_faction_removed value = 1 }
+}
+
+on_idea_group_selected = {
+    change_variable = { which = qa_idea_group_selected value = 1 }
+}
+
+on_idea_group_abandoned = {
+    change_variable = { which = qa_idea_group_abandoned value = 1 }
+}
+
+on_idea_taken = {
+    change_variable = { which = qa_idea_taken value = 1 }
+}
+
+on_idea_group_completed = {
+    change_variable = { which = qa_idea_group_completed value = 1 }
+}
+
+on_rival_set = {
+    change_variable = { which = qa_rival_set value = 1 }
+}
+
+on_rival_removed = {
+    change_variable = { which = qa_rival_removed value = 1 }
+}
+
+on_coalition_joined = {
+    change_variable = { which = qa_coalition_joined value = 1 }
+}
+
+on_coalition_left = {
+    change_variable = { which = qa_coalition_left value = 1 }
+}
+
+on_opinion_modifier_added = {
+    change_variable = { which = qa_opinion_modifier_added value = 1 }
+}
+
+on_opinion_modifier_removed = {
+    change_variable = { which = qa_opinion_modifier_removed value = 1 }
+}
+
+on_call_to_arms_accepted = {
+    change_variable = { which = qa_call_to_arms_accepted value = 1 }
+}
+
+on_call_to_arms_declined = {
+    change_variable = { which = qa_call_to_arms_declined value = 1 }
+}
+
+on_guarantee_given = {
+    change_variable = { which = qa_guarantee_given value = 1 }
+}
+
+on_embargo_started = {
+    change_variable = { which = qa_embargo_started value = 1 }
+}
+
+on_embargo_ended = {
+    change_variable = { which = qa_embargo_ended value = 1 }
+}
+
+on_subsidies_started = {
+    change_variable = { which = qa_subsidies_started value = 1 }
+}
+
+on_subsidies_ended = {
+    change_variable = { which = qa_subsidies_ended value = 1 }
+}
+
+on_claim_fabricated = {
+    change_variable = { which = qa_claim_fabricated value = 1 }
+}
+
+on_truce_started = {
+    change_variable = { which = qa_truce_started value = 1 }
+}
+
+on_truce_expired = {
+    change_variable = { which = qa_truce_expired value = 1 }
+}
+
+on_spy_discovered = {
+    change_variable = { which = qa_spy_discovered value = 1 }
+}
+
+on_separate_peace = {
+    change_variable = { which = qa_separate_peace value = 1 }
+}
+
+on_war_joined = {
+    FROM = { change_variable = { which = qa_opponent_joined value = 1 } }
+    change_variable = { which = qa_war_joined value = 1 }
+}
+
+on_war_left = {
+    change_variable = { which = qa_war_left value = 1 }
+}
+
+on_war_leader_changed = {
+    change_variable = { which = qa_war_leader_changed value = 1 }
+}
+
+on_army_destroyed = {
+    change_variable = { which = qa_army_destroyed value = 1 }
+}
+
+on_ship_sunk = {
+    change_variable = { which = qa_ship_sunk value = 1 }
+}
+
+on_ship_completed = {
+    change_variable = { which = qa_ship_completed value = 1 }
+}
+
+on_army_created = {
+    change_variable = { which = qa_army_created value = 1 }
+}
+
+on_leader_assigned = {
+    change_variable = { which = qa_leader_assigned value = 1 }
+}
+
+on_leader_unassigned = {
+    change_variable = { which = qa_leader_unassigned value = 1 }
+}
+
+on_army_embarked = {
+    change_variable = { which = qa_army_embarked value = 1 }
+}
+
+on_army_disembarked = {
+    change_variable = { which = qa_army_disembarked value = 1 }
+}
+
+on_army_exiled = {
+    change_variable = { which = qa_army_exiled value = 1 }
+}
+
+on_army_returned_from_exile = {
+    change_variable = { which = qa_army_returned_from_exile value = 1 }
+}
+
+on_army_retreat_started = {
+    change_variable = { which = qa_army_retreat_started value = 1 }
+}
+
+on_army_retreat_ended = {
+    change_variable = { which = qa_army_retreat_ended value = 1 }
+}
+
+on_army_enter_province = {
+    change_variable = { which = qa_army_enter_province value = 1 }
+}
+
+on_army_leave_province = {
+    change_variable = { which = qa_army_leave_province value = 1 }
+}
+
+on_army_arrived = {
+    change_variable = { which = qa_army_arrived value = 1 }
+}
+
+on_battle_started = {
+    change_variable = { which = qa_battle_started value = 1 }
+}
+
+on_army_joined_battle = {
+    change_variable = { which = qa_army_joined_battle value = 1 }
+}
+
+on_army_left_battle = {
+    change_variable = { which = qa_army_left_battle value = 1 }
+}
+
+on_battle_phase_changed = {
+    change_variable = { which = qa_battle_phase_changed value = 1 }
+}
+
+on_siege_phase = {
+    change_variable = { which = qa_siege_phase value = 1 }
+}
+
+on_fort_breached = {
+    change_variable = { which = qa_fort_breached value = 1 }
+}
+
+on_assault_failed = {
+    change_variable = { which = qa_assault_failed value = 1 }
+}
+
+on_siege_started = {
+    change_variable = { which = qa_siege_started value = 1 }
+}
+
+on_siege_abandoned = {
+    change_variable = { which = qa_siege_abandoned value = 1 }
+}
+
+on_province_controller_changed = {
+    FROM = { change_variable = { which = qa_former_controller value = 1 } }
+    controller = { change_variable = { which = qa_new_controller value = 1 } }
+    change_variable = { which = qa_province_controller_changed value = 1 }
+}
+
+on_province_occupied = {
+    change_variable = { which = qa_province_occupied value = 1 }
+}
+
+on_province_liberated = {
+    change_variable = { which = qa_province_liberated value = 1 }
+}
+
+on_occupation_transferred = {
+    change_variable = { which = qa_occupation_transferred value = 1 }
+}
+
+on_rebels_occupy_province = {
+    change_variable = { which = qa_rebels_occupy_province value = 1 }
+}
+
+on_rebels_spawned = {
+    change_variable = { which = qa_rebels_spawned value = 1 }
+}
+
+on_rebels_defeated = {
+    change_variable = { which = qa_rebels_defeated value = 1 }
+}
+
+on_blockade_started = {
+    change_variable = { which = qa_blockade_started value = 1 }
+}
+
+on_blockade_ended = {
+    change_variable = { which = qa_blockade_ended value = 1 }
+}
+
+on_province_looted = {
+    change_variable = { which = qa_province_looted value = 1 }
+}
+
+on_center_of_reformation_created = {
+    change_variable = { which = qa_center_of_reformation_created value = 1 }
+}
+
+on_center_of_reformation_removed = {
+    change_variable = { which = qa_center_of_reformation_removed value = 1 }
+}
+
+on_fort_mothballed = {
+    change_variable = { which = qa_fort_mothballed value = 1 }
+}
+
+on_fort_activated = {
+    change_variable = { which = qa_fort_activated value = 1 }
+}
+
+on_institution_present = {
+    change_variable = { which = qa_institution_present value = 1 }
+}
+
+on_province_discovered = {
+    change_variable = { which = qa_province_discovered value = 1 }
+}
+
+on_core_lost = {
+    change_variable = { which = qa_core_lost value = 1 }
+}
+
+on_claim_gained = {
+    change_variable = { which = qa_claim_gained value = 1 }
+}
+
+on_claim_lost = {
+    change_variable = { which = qa_claim_lost value = 1 }
+}
+
+on_country_modifier_added = {
+    change_variable = { which = qa_country_modifier_added value = 1 }
+}
+
+on_country_modifier_removed = {
+    change_variable = { which = qa_country_modifier_removed value = 1 }
+}
+
+on_country_modifier_expired = {
+    change_variable = { which = qa_country_modifier_expired value = 1 }
+}
+
+on_country_modifier_refreshed = {
+    if = {
+        limit = { check_variable = { which = qa_country_modifier_added value = 2 } }
+        change_variable = { which = qa_refresh_after_add value = 1 }
+    }
+    change_variable = { which = qa_country_modifier_refreshed value = 1 }
+}
+
+on_province_modifier_added = {
+    change_variable = { which = qa_province_modifier_added value = 1 }
+}
+
+on_province_modifier_removed = {
+    change_variable = { which = qa_province_modifier_removed value = 1 }
+}
+
+on_province_modifier_expired = {
+    change_variable = { which = qa_province_modifier_expired value = 1 }
+}
+
+on_province_modifier_refreshed = {
+    change_variable = { which = qa_province_modifier_refreshed value = 1 }
+}
+
+on_religious_league_joined = {
+    change_variable = { which = qa_religious_league_joined value = 1 }
+}
+
+on_rebel_demands_accepted = {
+    change_variable = { which = qa_rebel_demands_accepted value = 1 }
+}
+
+on_inflation_reduced = {
+    change_variable = { which = qa_inflation_reduced value = 1 }
+}
+
+on_army_split = {
+    change_variable = { which = qa_army_split value = 1 }
+}
+
+on_army_merged = {
+    change_variable = { which = qa_army_merged value = 1 }
+}
+
+on_army_disbanded = {
+    change_variable = { which = qa_army_disbanded value = 1 }
+}
+
+on_policy_enacted = {
+    change_variable = { which = qa_policy_enacted value = 1 }
+}
+
+on_policy_removed = {
+    change_variable = { which = qa_policy_removed value = 1 }
+}
+
+on_mission_completed = {
+    change_variable = { which = qa_mission_completed value = 1 }
+}
+
+on_decision_taken = {
+    change_variable = { which = qa_decision_taken value = 1 }
+}
+
+on_estate_privilege_granted = {
+    change_variable = { which = qa_estate_privilege_granted value = 1 }
+}
+
+on_estate_privilege_revoked = {
+    change_variable = { which = qa_estate_privilege_revoked value = 1 }
+}
+
+on_advisor_promoted = {
+    change_variable = { which = qa_advisor_promoted value = 1 }
+}
+
+on_trade_policy_changed = {
+    change_variable = { which = qa_trade_policy_changed value = 1 }
+}
+
+on_merchant_sent = {
+    change_variable = { which = qa_merchant_sent value = 1 }
+}
+
+on_merchant_recalled = {
+    change_variable = { which = qa_merchant_recalled value = 1 }
+}
+
+on_harsh_treatment = {
+    change_variable = { which = qa_harsh_treatment value = 1 }
+}
+
+on_abdication = {
+    change_variable = { which = qa_abdication value = 1 }
+}
+
+on_currency_debased = {
+    change_variable = { which = qa_currency_debased value = 1 }
+}
+
+on_regiment_disbanded = {
+    change_variable = { which = qa_regiment_disbanded value = 1 }
+}
+
+on_assault_started = {
+    FROM = { change_variable = { which = qa_from_assault_started value = 1 } }
+    change_variable = { which = qa_assault_started value = 1 }
+}
+
+on_building_started = {
+    change_variable = { which = qa_building_started value = 1 }
+}
+
+on_building_cancelled = {
+    change_variable = { which = qa_building_cancelled value = 1 }
+}
+
+on_building_destroyed = {
+    change_variable = { which = qa_building_destroyed value = 1 }
+}
+
+on_state_created = {
+    change_variable = { which = qa_state_created value = 1 }
+}
+
+on_state_removed = {
+    change_variable = { which = qa_state_removed value = 1 }
+}
+
+on_edict_enacted = {
+    if = {
+        limit = { check_variable = { which = qa_edict_removed value = 1 } }
+        change_variable = { which = qa_replacement_after_removal value = 1 }
+    }
+    change_variable = { which = qa_edict_enacted value = 1 }
+}
+
+on_edict_removed = {
+    change_variable = { which = qa_edict_removed value = 1 }
+}
+
+on_autonomy_increased = {
+    change_variable = { which = qa_autonomy_increased value = 1 }
+}
+
+on_autonomy_decreased = {
+    change_variable = { which = qa_autonomy_decreased value = 1 }
+}
+
+on_core_started = {
+    change_variable = { which = qa_core_started value = 1 }
+}
+
+on_core_cancelled = {
+    change_variable = { which = qa_core_cancelled value = 1 }
+}
+
+on_culture_conversion_started = {
+    change_variable = { which = qa_culture_conversion_started value = 1 }
+}
+
+on_culture_conversion_cancelled = {
+    change_variable = { which = qa_culture_conversion_cancelled value = 1 }
+}
+
+on_conversion_started = {
+    change_variable = { which = qa_conversion_started value = 1 }
+}
+
+on_conversion_cancelled = {
+    change_variable = { which = qa_conversion_cancelled value = 1 }
+}
+
+on_main_trade_port_changed = {
+    change_variable = { which = qa_main_trade_port_changed value = 1 }
+}
+
+on_building_completed = {
+    change_variable = { which = qa_building_completed value = 1 }
+}
+
+on_building_upgraded = {
+    change_variable = { which = qa_building_upgraded value = 1 }
+}
+
+on_manufactory_completed = {
+    change_variable = { which = qa_manufactory_completed value = 1 }
+}
+
+on_war_created = {
+    change_variable = { which = qa_war_created value = 1 }
+}
+
+on_building_added = {
+    change_variable = { which = qa_building_added value = 1 }
+}
+
+on_building_replaced = {
+    change_variable = { which = qa_building_replaced value = 1 }
+}
+
+on_manufactory_added = {
+    change_variable = { which = qa_manufactory_added value = 1 }
+}

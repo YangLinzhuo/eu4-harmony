@@ -4,6 +4,28 @@
 //! (docs/research/: provinces.md, armies.md, routes.md, defeat.md, time.md,
 //! questions-and-offers.md).
 
+/// Return from results calculation when one unit leaves combat.
+pub const UNIT_TAKEN_OUT: usize = 0x23b304;
+
+/// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
+/// and `0x6f4f40` (`CEventManager::TriggerEvent`).
+pub mod scope_fields {
+    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const ROOT: usize = 0x10;
+    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const FROM: usize = 0x18;
+    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const PREV: usize = 0x20;
+    /// Province ID (`i32`, `0` when unset).
+    pub const PROVINCE: usize = 0x28;
+    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
+    pub const TAG: usize = 0x2c;
+    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
+    pub const OVERRIDE_TAG: usize = 0x44;
+    /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
+    pub const OVERRIDE_VALID: usize = 0x4b;
+}
+
 /// Globals, by RVA.
 pub mod globals {
     /// The world, the campaign's state. It is not null in the main menu
@@ -71,6 +93,10 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// Run the named action's events and effects (manager, action, scope).
+    pub const PERFORM_ACTION: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x943d00);
+    pub const PERFORM_ACTION_BYTES: &str = "48 85 d2 0f 84 70 01 00 00 48 89 5c 24 18 48 89 4c 24 08 55";
+
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
     pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
@@ -107,6 +133,9 @@ pub mod functions {
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
+    /// Finish a building construction, including temporary ones created by effects.
+    pub const FINISH_BUILDING: usize = 0x253810;
+    pub const FINISH_BUILDING_BYTES: &str = "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24";
     /// Autosave entry point (`()`) tail-called by `CInGameIdler::CheckAutoSave`.
     pub const DO_AUTOSAVE: usize = 0x5cbb00;
     pub const DO_AUTOSAVE_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83";

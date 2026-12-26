@@ -22,6 +22,7 @@ eu4-harmony-core-native = { path = "../native" }
 eu4-harmony-core-remote = { path = "../remote" }
 eu4-harmony-core-render = { path = "../render" }
 eu4-harmony-core-repairs = { path = "../repairs" }
+eu4-harmony-core-script = { path = "../script" }
 eu4-harmony-core-session = { path = "../session" }
 eu4-harmony-core-speed = { path = "../speed" }
 eu4-harmony-core-text = { path = "../text" }

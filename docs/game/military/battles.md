@@ -17,3 +17,11 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 ## What the framework does, and what the game showed
 
 `game::events` observes the entry of `0x239ff0`, goes on for a combat of kind 1 or 2 whose `+0x44` is clear, unless the call returns to `0x23b304` (a unit taken out of a combat), and reads the province, each side's countries and its losses (`+0x1c`, in thousandths: men, or ships), only while someone listens to `battle`. Tried on 2026-11-05 ([Player actions A4](../../research/mechanics-evidence.md)): two naval battles of England's fleets and one land battle England lost were each heard once; the land battle's loser was heard `army_defeated` too, before it.
+
+## Membership and settlement
+
+The battle pointer at unit +0xc0 is set at `0x23b1b0` for an attacker, `0x248468` or `0x2484ab` for the first defender and `0x22ab45` for a reinforcement. The losing side detaches at `0x21eb98` and settlement detaches units at `0x21f50f`. An individual unit can leave at `0x23b304`. Check the old and new pointers for a real transition and the world roster for survival.
+
+Land battle and siege setup reach `0x2484ba` after the initial sides are assigned. The phase reset at `0x22ca20` precedes the toggle. A branch skips the toggle to `0x22ca35`, so that target must stay independently reachable. See [siege breaches and assaults](sieges.md#breaches-and-assaults) for the separate siege path.
+
+Naval combat removes prizes before recording individual casualties at `0x222fc0`. A whole fleet can instead reach the world removal function at `0x768e20` from `0x21f45b` with ships still attached. Count those remaining ships separately. Individual army detachments can likewise precede destruction, so a cleared battle pointer alone does not establish survival.

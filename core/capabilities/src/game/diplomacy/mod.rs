@@ -1132,8 +1132,14 @@ fn ledger<T>(f: impl FnOnce(&mut Ledger) -> T) -> T {
     f(guard.get_or_insert_with(Ledger::default))
 }
 
-/// Before the game carries out a diplomatic action's command: keeps actions
-/// from the human player or from any acting country with a tracked ticket.
+type Observer = fn(&Memory, DiplomaticAction);
+static OBSERVER: std::sync::OnceLock<Observer> = std::sync::OnceLock::new();
+pub fn on_diplomacy(observer: Observer) {
+    let _ = OBSERVER.set(observer);
+}
+
+/// Notify script listeners for all senders. The ledger tracks only the
+/// human player and acting countries with outstanding tickets.
 fn carry_out_before(call: &mut Call) {
     let m = &call.memory();
     if eu4_harmony_core_session::sessions::loading() {
@@ -1150,6 +1156,9 @@ fn carry_out_before(call: &mut Call) {
         let from = a.from(m)?;
         if !from.valid() {
             return Ok(None);
+        }
+        if let Some(observer) = OBSERVER.get() {
+            observer(m, a);
         }
         let is_human = context_any(m).ok().is_some_and(|ctx| ctx.player.index() == from.index());
         if !is_human && !ledger(|l| l.tracks_sender(from)) {

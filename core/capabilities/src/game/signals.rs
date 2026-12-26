@@ -15,17 +15,17 @@
 //! capabilities call.
 use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, NativeWorld, Status, Tag, World};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Battle as NativeBattle, BattleSide, Province, Unit};
+use eu4_harmony_core_native::objects::{Battle as NativeBattle, BattleSide, Unit};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::signals::Kind;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use eu4_harmony_core_native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
+use eu4_harmony_core_native::objects::campaign::UNIT_TAKEN_OUT;
 const FOW_REFRESH: usize = 0x8275e0;
 const VISIBILITY: usize = 0xa0b150;
 const DEFEAT_A: usize = 0x22bea0;
@@ -34,17 +34,10 @@ const DEFEAT_B: usize = 0x22b5a0;
 /// make once; its third caller takes one unit out of a combat, and its call
 /// returns to [`UNIT_TAKEN_OUT`].
 const RESULTS: usize = 0x239ff0;
-const UNIT_TAKEN_OUT: usize = 0x23b304;
-/// A combat's ID number (which the game logs; checked, not read), province, and its method that answers its kind (1
-/// land, 2 naval, 3 siege); a side's losses, countries (0x20-byte entries,
-/// the tag at `+0x10`).
+/// The combat's logged ID, kind method (1 land, 2 naval, 3 siege) and side losses.
 const COMBAT_NUMBER: usize = 0x14;
-const COMBAT_PROVINCE: usize = 0x30;
 const COMBAT_KIND: usize = 0x60;
 const SIDE_LOSSES: usize = 0x1c;
-const SIDE_COUNTRIES: usize = 0x100;
-const COUNTRY_ENTRY: usize = 0x20;
-const ENTRY_TAG: usize = 0x10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -367,12 +360,8 @@ fn battle(m: &Memory, battle: NativeBattle, attacker_won: bool) -> Result<Option
         return Ok(None);
     }
     let player = world_context_any(m).map_err(|e| e.message)?.player.acting();
-    let province = Province::from_addr(m.ptr(battle.addr() + COMBAT_PROVINCE)?);
-    let countries = |side: BattleSide| -> Result<Vec<Tag>> {
-        let (begin, end) = (m.ptr(side.addr() + SIDE_COUNTRIES)?, m.ptr(side.addr() + SIDE_COUNTRIES + 8)?);
-        let count = containers::span(begin, end, COUNTRY_ENTRY, 64)?;
-        (0..count).map(|i| Ok(Tag(m.u64(begin + i * COUNTRY_ENTRY + ENTRY_TAG)?))).collect()
-    };
+    let province = battle.province(m)?;
+    let countries = |side: BattleSide| -> Result<Vec<Tag>> { side.countries().read(m, 64)?.into_iter().map(|entry| entry.tag(m)).collect() };
     let [attacker, defender] = battle.sides().read_array(m)?;
     let (Some(attacker), Some(defender)) = (attacker, defender) else {
         return Err("null battle side".into());
@@ -434,10 +423,7 @@ pub fn points() -> Vec<Point> {
             None,
         ),
         Point::keep(UNIT_TAKEN_OUT - 5, "e8 ec ec ff ff 48 c7 87 c0 00 00", "a unit taken out of a combat"),
-        Point::keep(0x22a449usize, "48 8b 47 30 ba 70 28 00 00 48 8b ce 8b 58 20", "combat province").uses(&[COMBAT_PROVINCE]),
         Point::keep(0x23a043usize, "44 8b 4f 14", "combat number").uses(&[COMBAT_NUMBER]),
-        Point::keep(0x23a0abusize, "4c 8b 92 08 01 00 00 48 8b 92 00 01 00 00", "battle side countries").uses(&[SIDE_COUNTRIES]),
-        Point::keep(0x403246usize, "4d 8b 50 10 49 c1 ea 20", "battle side country tag").uses(&[ENTRY_TAG]),
         Point::keep(0x22b82ausize, "41 01 5f 1c", "battle side losses").uses(&[SIDE_LOSSES]),
         Point::observe(MANAGER_FRAME, "48 8b c4 88 50 10 55 53 56 57 41 54 41 55 41 56", "map manager frame", 2, None, Some(manager_after)),
         // Nested frame inside a daily update: `0x769ea0` passes `is_normal = 0`

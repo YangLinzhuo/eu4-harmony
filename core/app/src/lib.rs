@@ -65,6 +65,7 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
+    capabilities::game::diplomacy::on_diplomacy(eu4_harmony_core_script::diplomacy);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);
@@ -174,8 +175,14 @@ fn wire_all() {
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
             }
-            Happening::Began(_) => render::input::session_began(),
+            Happening::Began(_) => {
+                eu4_harmony_core_script::session_began(session::sessions::last_load_read());
+                render::input::session_began();
+            }
             Happening::Ended(session, end) => {
+                if matches!(end, session::sessions::End::Return | session::sessions::End::NewGame) {
+                    eu4_harmony_core_script::reset();
+                }
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
@@ -185,6 +192,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                eu4_harmony_core_script::transition(true);
                 render::drawing::quiesce_for_transition();
                 perf_bridge::on_world_reset();
                 speed::on_world_reset();
@@ -193,6 +201,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                eu4_harmony_core_script::transition(session::sessions::loading());
                 capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
@@ -206,6 +215,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                eu4_harmony_core_script::reset();
                 perf_bridge::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
@@ -225,6 +235,9 @@ fn wire_all() {
         // checkpoints before releasing log leases for the new process.
         perf_bridge::shutdown(true);
         let _ = render::window_input::detach();
+        let _ = base::telemetry::shutdown(std::time::Duration::from_millis(500));
+        base::report::write();
+        base::report::close();
         base::log::checkpoint_for_shutdown();
         lua::close_logs();
         base::log::close();

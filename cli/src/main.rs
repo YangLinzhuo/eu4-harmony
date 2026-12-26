@@ -93,7 +93,8 @@ usage:
   eu4-harmony wiki [<topic>...]
       The reference: every capability, how Lua and the command line call
       it, what it answers; a mod's handlers, globals and manifest; how a
-      remote client plays a game; errors and signals.
+      remote client plays a game; errors and signals. Use wiki script
+      for the on actions Harmony adds to Paradox script.
   eu4-harmony skills [<topic>...]
       Guides for making a mod, for a coding agent or a person: the steps,
       and how to tell each is done.

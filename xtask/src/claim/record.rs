@@ -2,11 +2,14 @@
 //! them: the decisions, without the files, the mutex or the clock
 //! (docs/dev-tools.md#test-games).
 //!
-//! The record is `claims.json`: each active claim, with its test game's folder.
-//! A standalone test game's claim lives for that game's run (created by
-//! `game start` and released automatically when the game ends or by
-//! `game stop`); a multi-launch run such as `scenario` keeps its claim while
-//! its runner process lives. At most [`AT_ONCE`] test games run at once.
+//! The record is `claims.json`: each active claim, with its test game's folder,
+//! plus an optional FIFO `exclusive` queue for exclusive holds. A standalone
+//! test game's claim lives for that game's run (created by `game start` and
+//! released automatically when the game ends or by `game stop`); a multi-launch
+//! run such as `scenario` keeps its claim while its runner process lives. At
+//! most [`AT_ONCE`] shared test games run at once, while an active or queued
+//! exclusive hold drains running test games and blocks new shared starts until
+//! it finishes.
 use serde_json::{json, Value};
 
 /// How many test games run at once at most, counting those being started:
@@ -96,6 +99,97 @@ pub struct Seen<'a> {
     pub alive: Box<dyn Fn(&Process) -> bool + 'a>,
 }
 
+/// How an exclusive hold stays alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExclusiveKind {
+    /// Bound to one standalone test game's claim (`game start --exclusive`).
+    Game,
+    /// Bound to a scope holder process (`game exclusive` or `scenario`).
+    Scope,
+}
+
+impl ExclusiveKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::Scope => "scope",
+        }
+    }
+
+    fn from_str(text: &str) -> Option<Self> {
+        match text {
+            "game" => Some(Self::Game),
+            "scope" => Some(Self::Scope),
+            _ => None,
+        }
+    }
+}
+
+/// One exclusive hold in the FIFO queue (`claims.json`'s `exclusive`).
+///
+/// The front entry is the active exclusive hold: once no test games outside its
+/// `token` are running or starting, it holds the computer exclusively. Later
+/// entries wait behind it in FIFO order, and shared starts wait while the queue
+/// is non-empty (writer-preference).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exclusive {
+    pub token: String,
+    pub owner: String,
+    pub purpose: String,
+    /// When the hold was requested, `yyyy-MM-dd HH:mm`.
+    pub since: String,
+    pub kind: ExclusiveKind,
+    /// Process that created or owns the hold (`game exclusive` / `scenario` for
+    /// [`ExclusiveKind::Scope`], or the `game start` starter process while
+    /// waiting/starting for [`ExclusiveKind::Game`]).
+    pub holder: Process,
+}
+
+impl Exclusive {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().map(String::from);
+        Some(Self {
+            token: text("token")?,
+            owner: text("owner")?,
+            purpose: text("purpose").unwrap_or_default(),
+            since: text("since").unwrap_or_default(),
+            kind: ExclusiveKind::from_str(value["kind"].as_str()?)?,
+            holder: Process::from_json(&value["holder"])?,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "token": self.token,
+            "owner": self.owner,
+            "purpose": self.purpose,
+            "since": self.since,
+            "kind": self.kind.as_str(),
+            "holder": self.holder.to_json(),
+        })
+    }
+
+    /// Whether this exclusive hold is still kept alive by its holder process
+    /// (or, for a game-bound hold, by its active claim).
+    pub fn alive(&self, seen: &Seen, has_claim: bool) -> bool {
+        let holder_alive = self.holder == seen.me || (seen.alive)(&self.holder);
+        match self.kind {
+            ExclusiveKind::Scope => holder_alive,
+            ExclusiveKind::Game => holder_alive || has_claim,
+        }
+    }
+
+    /// Who holds or queued this exclusive hold and for what, in a line.
+    pub fn describe(&self) -> String {
+        let kind = self.kind.as_str();
+        if self.purpose.is_empty() {
+            format!("{} ({kind}, since {})", self.owner, self.since)
+        } else {
+            format!("{} ({kind}, since {}: {})", self.owner, self.since, self.purpose)
+        }
+    }
+}
+
 /// One claim of a test game.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
@@ -127,6 +221,8 @@ pub struct Claim {
     /// The process currently releasing this claim (copying logs to `kept\`
     /// and removing private runtime files), preventing concurrent release.
     pub releasing: Option<Process>,
+    /// Exclusive hold token this test game belongs to, if any.
+    pub exclusive: Option<String>,
 }
 
 impl Claim {
@@ -145,6 +241,7 @@ impl Claim {
             runner: Process::from_json(&value["runner"]),
             follower: Process::from_json(&value["follower"]),
             releasing: Process::from_json(&value["releasing"]),
+            exclusive: text("exclusive"),
         })
     }
 
@@ -162,6 +259,7 @@ impl Claim {
             "runner": self.runner.map(Process::to_json),
             "follower": self.follower.map(Process::to_json),
             "releasing": self.releasing.map(Process::to_json),
+            "exclusive": self.exclusive,
         })
     }
 
@@ -207,20 +305,27 @@ impl Claim {
     }
 }
 
-/// The claims.
+/// The claims and the FIFO exclusive queue.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub claims: Vec<Claim>,
+    pub exclusive: Vec<Exclusive>,
 }
 
 impl State {
     pub fn from_json(value: &Value) -> Self {
         let list = |key: &str| value[key].as_array().cloned().unwrap_or_default();
-        Self { claims: list("claims").iter().filter_map(Claim::from_json).collect() }
+        Self {
+            claims: list("claims").iter().filter_map(Claim::from_json).collect(),
+            exclusive: list("exclusive").iter().filter_map(Exclusive::from_json).collect(),
+        }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({ "claims": self.claims.iter().map(Claim::to_json).collect::<Vec<_>>() })
+        json!({
+            "claims": self.claims.iter().map(Claim::to_json).collect::<Vec<_>>(),
+            "exclusive": self.exclusive.iter().map(Exclusive::to_json).collect::<Vec<_>>(),
+        })
     }
 
     pub fn of(&self, owner: &str) -> Option<&Claim> {
@@ -229,6 +334,34 @@ impl State {
 
     pub fn of_mut(&mut self, owner: &str) -> Option<&mut Claim> {
         self.claims.iter_mut().find(|c| c.owner == owner)
+    }
+
+    pub fn exclusive_head(&self) -> Option<&Exclusive> {
+        self.exclusive.first()
+    }
+
+    pub fn exclusive_position(&self, token: &str) -> Option<usize> {
+        self.exclusive.iter().position(|e| e.token == token)
+    }
+
+    pub fn remove_exclusive(&mut self, token: &str) {
+        self.exclusive.retain(|e| e.token != token);
+    }
+
+    /// Removes a game-bound exclusive hold matching `token`, leaving scope-bound
+    /// holds untouched.
+    pub fn remove_game_exclusive(&mut self, token: &str) {
+        self.exclusive.retain(|e| !(e.kind == ExclusiveKind::Game && e.token == token));
+    }
+
+    /// Removes dead exclusive entries (a dead scope holder, or a game-bound hold
+    /// whose starter is dead and whose claim is gone), returning those removed.
+    pub fn prune_exclusive(&mut self, seen: &Seen) -> Vec<Exclusive> {
+        let claims = &self.claims;
+        let (kept, gone): (Vec<Exclusive>, Vec<Exclusive>) =
+            self.exclusive.drain(..).partition(|ex| ex.alive(seen, claims.iter().any(|c| c.exclusive.as_deref() == Some(ex.token.as_str()))));
+        self.exclusive = kept;
+        gone
     }
 }
 
@@ -283,11 +416,12 @@ mod tests {
             runner: None,
             follower: None,
             releasing: None,
+            exclusive: None,
         }
     }
 
     fn state(claims: Vec<Claim>) -> State {
-        State { claims }
+        State { claims, exclusive: Vec::new() }
     }
 
     #[test]
@@ -309,12 +443,59 @@ mod tests {
         held.runner = Some(ME);
         held.follower = Some(OTHER);
         held.releasing = Some(GONE);
-        let s = State { claims: vec![held] };
+        held.exclusive = Some("tok-1".into());
+        let ex = Exclusive {
+            token: "tok-1".into(),
+            owner: "a".into(),
+            purpose: "perf".into(),
+            since: "2026-11-08 10:00".into(),
+            kind: ExclusiveKind::Scope,
+            holder: ME,
+        };
+        let s = State { claims: vec![held], exclusive: vec![ex] };
         assert_eq!(State::from_json(&s.to_json()), s);
         let older = json!({ "claims": [{ "owner": "b", "folder": "C:\\b", "renewed": 5, "leaseMinutes": 30, "ready": true }], "waiting": [] });
         let parsed = State::from_json(&older);
         assert_eq!(parsed.claims.len(), 1);
         assert!(parsed.claims[0].runner.is_none() && parsed.claims[0].follower.is_none() && parsed.claims[0].releasing.is_none());
+        assert!(parsed.claims[0].exclusive.is_none() && parsed.exclusive.is_empty());
+    }
+
+    #[test]
+    fn exclusive_pruning_keeps_live_scopes_and_game_holds_with_live_claims() {
+        let s = seen();
+        let mut live_claim = claim("game-live");
+        live_claim.exclusive = Some("tok-game-live".into());
+        let mut st = State {
+            claims: vec![live_claim],
+            exclusive: vec![
+                Exclusive {
+                    token: "tok-scope-live".into(),
+                    owner: "s1".into(),
+                    purpose: "".into(),
+                    since: "".into(),
+                    kind: ExclusiveKind::Scope,
+                    holder: OTHER,
+                },
+                Exclusive {
+                    token: "tok-scope-dead".into(),
+                    owner: "s2".into(),
+                    purpose: "".into(),
+                    since: "".into(),
+                    kind: ExclusiveKind::Scope,
+                    holder: GONE,
+                },
+                Exclusive { token: "tok-game-live".into(), owner: "g1".into(), purpose: "".into(), since: "".into(), kind: ExclusiveKind::Game, holder: GONE },
+                Exclusive { token: "tok-game-dead".into(), owner: "g2".into(), purpose: "".into(), since: "".into(), kind: ExclusiveKind::Game, holder: GONE },
+            ],
+        };
+        let gone = st.prune_exclusive(&s);
+        assert_eq!(gone.iter().map(|e| e.token.as_str()).collect::<Vec<_>>(), ["tok-scope-dead", "tok-game-dead"]);
+        assert_eq!(st.exclusive.iter().map(|e| e.token.as_str()).collect::<Vec<_>>(), ["tok-scope-live", "tok-game-live"]);
+        st.remove_game_exclusive("tok-scope-live");
+        assert_eq!(st.exclusive.len(), 2, "remove_game_exclusive must never drop a scope");
+        st.remove_game_exclusive("tok-game-live");
+        assert_eq!(st.exclusive.iter().map(|e| e.token.as_str()).collect::<Vec<_>>(), ["tok-scope-live"]);
     }
 
     #[test]

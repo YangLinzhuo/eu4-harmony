@@ -62,6 +62,17 @@ pub fn unbulleted(line: &str) -> &str {
 
 /// Every country's tag, by tag index; empty slots and invalid tags are skipped.
 pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
+    let tags = country_tags(m, ctx)?;
+    let mut out = Vec::with_capacity(tags.size_hint().1.unwrap_or(0));
+    for tag in tags {
+        out.push(tag?);
+    }
+    Ok(out)
+}
+
+/// Read slots on demand so a caller looking for the first eligible country
+/// can stop there. Do not run script or change the country table while iterating.
+pub fn country_tags<'a>(m: &'a Memory, ctx: &impl InWorld) -> GResult<impl Iterator<Item = GResult<Tag>> + 'a> {
     let Some(manager) = CountryManager::current(m)? else {
         return Err("no country manager".to_string().into());
     };
@@ -72,21 +83,19 @@ pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
     if !(0..=32767).contains(&count) {
         return Err("country array bound".to_string().into());
     }
-    let mut out = Vec::with_capacity(count as usize);
-    for index in 0..count as usize {
-        let Some(country) = ctx.countries().get(m, index)? else {
-            continue;
-        };
+    let table = ctx.countries();
+    let tag_at = move |index| -> GResult<Option<Tag>> {
+        let Some(country) = table.get(m, index)? else { return Ok(None) };
         let tag = country.tag(m)?;
         if !tag.valid() {
-            continue;
+            return Ok(None);
         }
         if tag.index() as usize != index {
             return Err(format!("country {index} has the tag of country {}", tag.index()).into());
         }
-        out.push(tag);
-    }
-    Ok(out)
+        Ok(Some(tag))
+    };
+    Ok((0..count as usize).filter_map(move |index| tag_at(index).transpose()))
 }
 
 struct CountryTagCache {
