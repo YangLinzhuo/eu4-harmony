@@ -2503,7 +2503,7 @@ fn scale_atlas_subtree(text: &str, open: usize, close: usize, scale: f32, edits:
                                     // headroom to `maxWidth` (`centre` -> -2px, `right` -> -4px),
                                     // and center Atlas tax pill values over their `x=496` gold pills.
                                     let is_tax_val = extract_quoted_value(body, "name")
-                                        .is_some_and(|(_, _, n)| matches!(n, "mtui_at_b_tx_adm_v" | "mtui_at_b_tx_dip_v" | "mtui_at_b_tx_mil_v"));
+                                        .is_some_and(|(_, _, n)| matches!(n.as_str(), "mtui_at_b_tx_adm_v" | "mtui_at_b_tx_dip_v" | "mtui_at_b_tx_mil_v"));
                                     let fmt = extract_ident_in_block(body, "format");
                                     let x_adj = match fmt {
                                         Some(f) if f.eq_ignore_ascii_case("centre") || f.eq_ignore_ascii_case("center") => -2,

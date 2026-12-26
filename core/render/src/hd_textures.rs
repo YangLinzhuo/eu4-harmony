@@ -20,7 +20,6 @@
 //!   fractional scales such as `gui_scale = 1.2` on 2K monitors.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::containers::MOST;
-use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{GraphicsContext, GuiScale, GuiScene, TextureManager};
 use eu4_harmony_core_native::physfs;
