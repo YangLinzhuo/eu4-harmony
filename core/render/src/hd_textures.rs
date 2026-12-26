@@ -54,7 +54,9 @@ static ORIGINAL_TEXTURE_RELEASE: Function<TextureReleaseFn> = Function::new();
 const ALLOWED_UI_PREFIXES: &[&str] = &["gfx/interface/", "gfx/event_pictures/", "gfx/texticons/", "interface/"];
 
 /// Blacklisted UI/world path fragments that must never be replaced.
-const BLOCKED_FRAGMENTS: &[&str] = &["spacers/", "gfx/fonts/", "gfx/flags/", "gfx/models/", "gfx/fx/", "map/"];
+/// Includes `minimap` / `menubar_new` / `mapmode_bg` so redesigned 2K UI packs
+/// cannot misalign the live minimap render target or bottom-right mapmode chrome.
+const BLOCKED_FRAGMENTS: &[&str] = &["spacers/", "gfx/fonts/", "gfx/flags/", "gfx/models/", "gfx/fx/", "map/", "minimap", "menubar_new", "mapmode_bg"];
 
 /// UI sprite shaders whose samplers default to `Point`/`None` in vanilla EU4
 /// and are upgraded to `Linear`/`Linear`/`Linear` when an HD pack is active.
@@ -1324,6 +1326,8 @@ mod tests {
         assert!(!is_eligible_ui_path("gfx/interface/spacers/10px.dds"));
         assert!(!is_eligible_ui_path("gfx/fonts/vic_18.dds"));
         assert!(!is_eligible_ui_path("gfx/flags/fra.tga"));
+        assert!(!is_eligible_ui_path("gfx/interface/minimap_bg.dds"));
+        assert!(!is_eligible_ui_path("gfx/interface/ni_bg/ni_minimap_bg.dds"));
         assert!(!is_eligible_ui_path("map/provinces.bmp"));
     }
 
