@@ -581,6 +581,10 @@ fn parse_dds(bytes: &[u8]) -> Result<DdsImage, String> {
         return Err(format!("unsupported DDS pixel format flags={pf_flags:#x} bits={rgb_bits}"));
     };
 
+    if format.dxt_block_bytes().is_some() && (!width.is_multiple_of(4) || !height.is_multiple_of(4)) {
+        return Err(format!("DXT texture dimensions {width}x{height} are not multiples of 4"));
+    }
+
     let max_possible_mips = 32 - width.max(height).leading_zeros();
     let mip_count = raw_mips.min(max_possible_mips);
     let mut mips = Vec::with_capacity(mip_count as usize);
@@ -1342,8 +1346,9 @@ mod tests {
         let rgba = make_dds(16, 16, 1, None, false, true);
         assert_eq!(parse_dds(&rgba).unwrap().format, DdsPixelFormat::Rgba32);
 
-        // Truncated payload must be rejected cleanly.
+        // Truncated payload and non-multiple-of-4 DXT textures must be rejected cleanly.
         assert!(parse_dds(&dxt5[..dxt5.len() - 1]).is_err());
+        assert!(parse_dds(&make_dds(75, 72, 1, Some(b"DXT5"), false, false)).is_err());
         assert!(parse_dds(b"NOTDDS").is_err());
     }
 
