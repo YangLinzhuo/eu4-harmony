@@ -76,8 +76,8 @@ impl ScaleTier {
     fn label(self) -> &'static str {
         match self {
             Self::Cramped => "cramped (<868)",
-            Self::Compact => "compact (868..1079)",
-            Self::Responsive => "responsive (1080..1439)",
+            Self::Compact => "compact (868..959)",
+            Self::Responsive => "responsive (960..1439)",
             Self::NativeHuge => "native-huge (1440..1600)",
             Self::Tiny => "tiny (>1600)",
         }
@@ -368,14 +368,17 @@ const HUD_BLOCKLIST: &[&str] = &[
     "topbar",
 ];
 
-/// Minimum logical viewport for MT3 Province View ultrawide multi-column layout.
+/// Minimum logical viewport for MT3 Province View ultrawide multi-column layout
+/// (supports up to `gui_scale = 1.45` on 3440×1440 -> `2372×993`).
 const PROVINCE_MULTICOL_MIN_W: i32 = 1920;
-const PROVINCE_MULTICOL_MIN_H: i32 = 1000;
-/// Rightward drawer dock offsets when an MT3 Column-2 detail tab is visible:
-/// clears the tab width (508px or 678px) + 6px seam + 24px PopDisplay left-edge
-/// buttons (`unpin_everything`/`send_missionaries`) + 2px margin.
-const PROVINCE_TAB_STD_OFFSET: i32 = 540;
-const PROVINCE_TAB_IND_OFFSET: i32 = 710;
+const PROVINCE_MULTICOL_MIN_H: i32 = 960;
+/// Rightward drawer dock offsets when an MT3 Column-2 detail tab (placed at
+/// `x = 552` to keep Column 1's right-edge side-tab buttons completely exposed)
+/// is visible: clears `552 + 508 = 1060` (or `552 + 678 = 1230` for Industry)
+/// plus 24px PopDisplay left-edge buttons (`unpin_everything`/`send_missionaries`)
+/// and a crisp 6px gap.
+const PROVINCE_TAB_STD_OFFSET: i32 = 576;
+const PROVINCE_TAB_IND_OFFSET: i32 = 746;
 
 #[derive(Clone, Copy, Debug)]
 struct DrawerState {
@@ -399,6 +402,7 @@ static CLAMP_ENABLED: AtomicBool = AtomicBool::new(false);
 static CLAMPING_NOW: AtomicBool = AtomicBool::new(false);
 static WINDOWS_CLAMPED: AtomicUsize = AtomicUsize::new(0);
 static PROVINCE_MULTICOL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PROVINCE_DOCK_HAS_DRAWERS: AtomicBool = AtomicBool::new(false);
 static PROVINCE_DOCKING_NOW: AtomicBool = AtomicBool::new(false);
 static PROVINCE_DOCK_MOVES: AtomicUsize = AtomicUsize::new(0);
 static WINDOW_CATALOG: OnceLock<RwLock<HashMap<String, WindowMeta>>> = OnceLock::new();
@@ -644,8 +648,8 @@ fn assess_gui_scale(vp: Viewport) -> ScaleAssessment {
     let phys_h = (vp.logical_h as f32 * scale).round() as i32;
     let tier = match vp.logical_h {
         ..=867 => ScaleTier::Cramped,
-        868..=1079 => ScaleTier::Compact,
-        1080..=1439 => ScaleTier::Responsive,
+        868..=959 => ScaleTier::Compact,
+        960..=1439 => ScaleTier::Responsive,
         1440..=1600 => ScaleTier::NativeHuge,
         _ => ScaleTier::Tiny,
     };
@@ -1145,15 +1149,22 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
     let avail_h = vp.logical_h - bottom_margin;
     let large_bottom = spec.bg_screen_top + spec.primary_large_h as i32;
     let huge_bottom = spec.bg_screen_top + spec.primary_huge_h as i32;
-    // Only adapt inside the dead zone `(large_bottom + 20 .. 1440)`.
-    if vp.logical_h >= 1440 || avail_h <= large_bottom + 20 || huge_bottom <= large_bottom {
+    // Adapt across `868..1439` whenever the viewport either has room to expand
+    // past `_large` (`avail_h > large_bottom + 20`, e.g. `gui_scale = 1.20`) OR
+    // is shorter than `_large` (`avail_h < large_bottom`, e.g. `gui_scale = 1.40`
+    // where unadapted `_large` panels would overflow off the bottom edge).
+    let needs_expand = avail_h > large_bottom + 20;
+    let needs_shrink = vp.logical_h >= 868 && avail_h < large_bottom;
+    if vp.logical_h >= 1440 || (!needs_expand && !needs_shrink) || huge_bottom <= large_bottom {
         return text.to_string();
     }
-    let target_primary_h = (avail_h - spec.bg_screen_top).clamp(spec.primary_large_h as i32, spec.primary_huge_h as i32);
+    let min_safe_h = spec.bg_rules.first().map_or(640, |r| r.bottom_keep as i32 + 220);
+    let target_primary_h = (avail_h - spec.bg_screen_top).clamp(min_safe_h, spec.primary_huge_h as i32);
     let bg_delta = spec.primary_huge_h as i32 - target_primary_h;
     if bg_delta < 0 {
         return text.to_string();
     }
+    let shrink_below_large = (spec.primary_large_h as i32 - target_primary_h).max(0);
 
     let Some((win_open, win_close)) = find_named_block(text, "windowType", spec.main_window) else {
         return text.to_string();
@@ -1234,7 +1245,8 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
                         let ny = if spec.keep_huge_size_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
                             yb
                         } else {
-                            (yb - widget_delta).clamp(ya.min(yb), ya.max(yb))
+                            let low = if shrink_below_large > 0 { (ya - shrink_below_large - 80).max(56) } else { ya.min(yb) };
+                            (yb - widget_delta).clamp(low, ya.max(yb))
                         };
                         edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
                         coords_scaled += 1;
@@ -1248,7 +1260,8 @@ fn transform_dead_zone_panel(path: &str, text: &str, spec: DeadZonePanelSpec, vp
                         let ny = if spec.keep_huge_pos_widgets.iter().any(|w| w.eq_ignore_ascii_case(parent)) {
                             yb
                         } else {
-                            (yb - widget_delta).clamp(ya.min(yb), ya.max(yb))
+                            let low = if shrink_below_large > 0 { (ya - shrink_below_large - 80).max(0) } else { ya.min(yb) };
+                            (yb - widget_delta).clamp(low, ya.max(yb))
                         };
                         edits.push((base_a + ya_s, base_a + ya_e, ny.to_string()));
                         coords_scaled += 1;
@@ -1493,6 +1506,44 @@ fn push_int_prop_edit(block_body: &str, base_offset: usize, prop: &str, new_val:
     false
 }
 
+fn push_ident_prop_edit(block_body: &str, base_offset: usize, prop: &str, new_val: &str, edits: &mut Vec<(usize, usize, String)>) -> bool {
+    let lower = block_body.to_ascii_lowercase();
+    let klower = prop.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut off = 0;
+    while let Some(pos) = lower[off..].find(&klower) {
+        let abs = off + pos;
+        off = abs + klower.len();
+        let prev_ok = abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let line_start = block_body[..abs].rfind('\n').map_or(0, |p| p + 1);
+        if !prev_ok || block_body[line_start..abs].contains('#') {
+            continue;
+        }
+        let mut j = off;
+        while j < block_body.len() && block_body.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < block_body.len() && block_body.as_bytes()[j] == b'=' {
+            j += 1;
+            while j < block_body.len() && block_body.as_bytes()[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let start = j;
+            while j < block_body.len() && (block_body.as_bytes()[j].is_ascii_alphanumeric() || block_body.as_bytes()[j] == b'_') {
+                j += 1;
+            }
+            if j > start {
+                if !block_body[start..j].eq_ignore_ascii_case(new_val) {
+                    edits.push((base_offset + start, base_offset + j, new_val.to_string()));
+                    return true;
+                }
+                return false;
+            }
+        }
+    }
+    false
+}
+
 /// Widens cramped numeric columns in `countrytradeview.gui` (`trade_node_item`,
 /// sort headers in `trade_node_list_window`, and top stat value boxes) so MT3
 /// trade power and trade value numbers never truncate.
@@ -1529,11 +1580,11 @@ fn transform_country_trade_view(text: &str) -> String {
         let win_body = &text[win_o + 1..win_c];
         let base = win_o + 1;
         for (name, new_x) in [
-            ("sort_trader", 164),
+            ("sort_trader", 162),
             ("sort_income_indicator", 194),
             ("sort_income", 222),
-            ("sort_total_power", 282),
-            ("sort_current_power", 334),
+            ("sort_total_power", 283),
+            ("sort_current_power", 336),
             ("sort_current_value", 382),
         ] {
             if let Some((o, c)) = find_named_block(win_body, "guiButtonType", name) {
@@ -1793,13 +1844,15 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
 
     let mut edits = Vec::new();
     let mut tabs_moved = 0usize;
+    // Place Column 2 at x = 552/554 so Column 1's 6 right-edge side-tab buttons
+    // (x = 494..546) remain 100% uncovered and clickable while Column 2 is open.
     for (tab_name, new_x, new_y) in [
-        ("provinceview_tab2_population", 514, 37),
-        ("provinceview_tab3_industry", 516, 37),
-        ("provinceview_tab4_state", 516, 37),
-        ("provinceview_tab5_military", 516, 44),
-        ("provinceview_tab6_infrastructure", 516, 37),
-        ("provinceview_tab11_trade", 516, 37),
+        ("provinceview_tab2_population", 552, 37),
+        ("provinceview_tab3_industry", 554, 37),
+        ("provinceview_tab4_state", 554, 37),
+        ("provinceview_tab5_military", 554, 44),
+        ("provinceview_tab6_infrastructure", 554, 37),
+        ("provinceview_tab11_trade", 554, 37),
     ] {
         if let Some((to, tc)) = find_named_block(pw_body, "windowType", tab_name) {
             let tb = &pw_body[to + 1..tc];
@@ -1812,9 +1865,51 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         }
     }
 
+    let mut fields_refined = 0usize;
+
+    // Expand upper province modifier/buff strip inside `provinceview` from
+    // `x=25, w=470, spacing=3` to `x=14, w=492, spacing=2` to reduce icon overlap.
+    if let Some((pv_o, pv_c)) = find_named_block(text, "windowType", "provinceview") {
+        let pv_body = &text[pv_o + 1..pv_c];
+        if let Some((mo, mc)) = find_named_block(pv_body, "OverlappingElementsBoxType", "modifiers") {
+            let mb = &pv_body[mo + 1..mc];
+            let mbase = pv_o + 1 + mo + 1;
+            if find_xy_pair(mb, "position").is_some_and(|(_, _, x, _)| x == 25) && find_xy_pair(mb, "size").is_some_and(|(_, _, x, _)| x == 470) {
+                push_xy_x_edit(mb, mbase, "position", 14, &mut edits);
+                push_xy_x_edit(mb, mbase, "size", 492, &mut edits);
+                push_int_prop_edit(mb, mbase, "spacing", 2, &mut edits);
+                fields_refined += 1;
+            }
+        }
+    }
+
+    // Align all 4 columns of `province_tab1_pop` to uniform `format = right`,
+    // `maxWidth = 82` (fixes Col 2 `center` misalignment and Col 1 5px drift).
+    if let Some((pop_o, pop_c)) = find_named_block(pw_body, "windowType", "province_tab1_pop") {
+        let pop_body = &pw_body[pop_o + 1..pop_c];
+        let pop_base = pw_base + pop_o + 1;
+        for (prefix, new_x) in [
+            ("province_tab1_pop1_", 22),
+            ("province_tab1_pop2_", 108),
+            ("province_tab1_pop3_", 196),
+            ("province_tab1_poptot_", 282),
+        ] {
+            for suffix in ["a", "b", "c", "d"] {
+                let name = format!("{prefix}{suffix}");
+                if let Some((o, c)) = find_named_block(pop_body, "instantTextBoxType", &name) {
+                    let b = &pop_body[o + 1..c];
+                    let base = pop_base + o + 1;
+                    push_xy_x_edit(b, base, "position", new_x, &mut edits);
+                    push_int_prop_edit(b, base, "maxWidth", 82, &mut edits);
+                    push_ident_prop_edit(b, base, "format", "right", &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
     // Widen the 3 cramped 60px politics value boxes in `province_tab1_pol`
     // while preserving their horizontal center (`52 + 60/2 == 44 + 76/2 == 82`).
-    let mut fields_widened = 0usize;
     if let Some((pol_o, pol_c)) = find_named_block(pw_body, "windowType", "province_tab1_pol") {
         let pol_body = &pw_body[pol_o + 1..pol_c];
         let pol_base = pw_base + pol_o + 1;
@@ -1824,7 +1919,124 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
                 if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 52) && extract_int_in_block(b, "maxWidth") == Some(60) {
                     push_xy_x_edit(b, pol_base + o + 1, "position", 44, &mut edits);
                     push_int_prop_edit(b, pol_base + o + 1, "maxWidth", 76, &mut edits);
-                    fields_widened += 1;
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Align Population detail tab (`provinceview_tab2_population`):
+    // 1. Align the 6 bottom-row labor/balance cells (`tab2_*_labor_1`) right-flush
+    //    with the upper 6 columns (clear of the wave icon on the left).
+    // 2. Fix `tab2_income`'s 6 columns from overflowing `left, maxWidth=100` to
+    //    cell-exact `right, maxWidth=68` matching `tab2_income_bg.dds` dividers.
+    if let Some((t2_o, t2_c)) = find_named_block(pw_body, "windowType", "provinceview_tab2_population") {
+        let t2_body = &pw_body[t2_o + 1..t2_c];
+        let t2_base = pw_base + t2_o + 1;
+        for (name, new_x) in [
+            ("tab2_sf_labor_1", 36),
+            ("tab2_nm_labor_1", 114),
+            ("tab2_re_labor_1", 193),
+            ("tab2_bg_labor_1", 271),
+            ("tab2_no_labor_1", 349),
+            ("tab2_cl_labor_1", 427),
+        ] {
+            if let Some((o, c)) = find_named_block(t2_body, "instantTextBoxType", name) {
+                let b = &t2_body[o + 1..c];
+                let base = t2_base + o + 1;
+                push_xy_x_edit(b, base, "position", new_x, &mut edits);
+                push_int_prop_edit(b, base, "maxWidth", 54, &mut edits);
+                push_ident_prop_edit(b, base, "format", "right", &mut edits);
+                fields_refined += 1;
+            }
+        }
+        if let Some((inc_o, inc_c)) = find_named_block(t2_body, "windowType", "tab2_income") {
+            let inc_body = &t2_body[inc_o + 1..inc_c];
+            let inc_base = t2_base + inc_o + 1;
+            for (name, new_x) in [
+                ("tab2_icome_sf", 46),
+                ("tab2_icome_nm", 120),
+                ("tab2_icome_re", 194),
+                ("tab2_icome_bg", 268),
+                ("tab2_icome_no", 342),
+                ("tab2_icome_cl", 416),
+            ] {
+                if let Some((o, c)) = find_named_block(inc_body, "instantTextBoxType", name) {
+                    let b = &inc_body[o + 1..c];
+                    let base = inc_base + o + 1;
+                    push_xy_x_edit(b, base, "position", new_x, &mut edits);
+                    push_int_prop_edit(b, base, "maxWidth", 68, &mut edits);
+                    push_ident_prop_edit(b, base, "format", "right", &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Widen `provinceview_tab4_state` estate boxes (145 -> 153px) to prevent
+    // Chinese tax line wrapping and `"..."` truncation.
+    if let Some((t4_o, t4_c)) = find_named_block(pw_body, "windowType", "provinceview_tab4_state") {
+        let t4_body = &pw_body[t4_o + 1..t4_c];
+        let t4_base = pw_base + t4_o + 1;
+        for (name, old_x, new_x) in [
+            ("provinceview_tab4_state_peasants", 22, 19),
+            ("provinceview_tab4_state_nomads", 180, 177),
+            ("provinceview_tab4_state_residents", 180, 177),
+            ("provinceview_tab4_state_bureaucracy", 338, 335),
+            ("provinceview_tab4_state_nobles", 22, 19),
+            ("provinceview_tab4_state_clergy", 180, 177),
+            ("provinceview_tab4_state_burghers", 338, 335),
+        ] {
+            if let Some((o, c)) = find_named_block(t4_body, "instantTextBoxType", name) {
+                let b = &t4_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == old_x) && extract_int_in_block(b, "maxWidth") == Some(145) {
+                    push_xy_x_edit(b, t4_base + o + 1, "position", new_x, &mut edits);
+                    push_int_prop_edit(b, t4_base + o + 1, "maxWidth", 153, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Widen `provinceview_tab5_military` middle manpower column (143 -> 150px).
+    if let Some((t5_o, t5_c)) = find_named_block(pw_body, "windowType", "provinceview_tab5_military") {
+        let t5_body = &pw_body[t5_o + 1..t5_c];
+        let t5_base = pw_base + t5_o + 1;
+        for name in [
+            "provinceview_tab5_military_na_2",
+            "provinceview_tab5_military_nl_2",
+            "provinceview_tab5_military_cm_2",
+            "provinceview_tab5_military_ch_2",
+        ] {
+            if let Some((o, c)) = find_named_block(t5_body, "instantTextBoxType", name) {
+                let b = &t5_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 186) && extract_int_in_block(b, "maxWidth") == Some(143) {
+                    push_xy_x_edit(b, t5_base + o + 1, "position", 184, &mut edits);
+                    push_int_prop_edit(b, t5_base + o + 1, "maxWidth", 150, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Widen `provinceview_tab11_trade` bought/sold quantity columns (53 -> 68px).
+    if let Some((t11_o, t11_c)) = find_named_block(pw_body, "windowType", "provinceview_tab11_trade") {
+        let t11_body = &pw_body[t11_o + 1..t11_c];
+        let t11_base = pw_base + t11_o + 1;
+        for (name, old_x, new_x, old_w, new_w) in [
+            ("provinceview_tab11_bought", 29, 29, 152, 136),
+            ("provinceview_tab11_bought_q", 183, 168, 53, 68),
+            ("provinceview_tab11_sold", 266, 266, 152, 136),
+            ("provinceview_tab11_sold_q", 420, 405, 53, 68),
+        ] {
+            if let Some((o, c)) = find_named_block(t11_body, "instantTextBoxType", name) {
+                let b = &t11_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == old_x) && extract_int_in_block(b, "maxWidth") == Some(old_w) {
+                    if new_x != old_x {
+                        push_xy_x_edit(b, t11_base + o + 1, "position", new_x, &mut edits);
+                    }
+                    push_int_prop_edit(b, t11_base + o + 1, "maxWidth", new_w, &mut edits);
+                    fields_refined += 1;
                 }
             }
         }
@@ -1833,11 +2045,11 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
     if tabs_moved > 0 {
         PROVINCE_MULTICOL_ACTIVE.store(true, Ordering::Release);
         log!(
-            "responsive_ui: provinceview.gui enabled ultrawide multi-column dashboard for {}x{}: {} detail tab(s) -> Column 2, {} field(s) widened",
+            "responsive_ui: provinceview.gui enabled ultrawide multi-column dashboard for {}x{}: {} detail tab(s) -> Column 2, {} field(s) aligned/widened",
             vp.logical_w,
             vp.logical_h,
             tabs_moved,
-            fields_widened
+            fields_refined
         );
     }
     apply_byte_edits(text, edits)
@@ -2251,43 +2463,19 @@ pub(crate) fn on_window_visibility_changed(m: &Memory, root: GuiWindow, shown: b
     PROVINCE_DOCKING_NOW.store(false, Ordering::Release);
 }
 
-fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) {
-    if !root.is_class(m, classes::WINDOW).unwrap_or(false) {
-        return;
-    }
-    let Some(name) = read_window_name(m, root) else {
-        return;
-    };
-    let lower = name.to_ascii_lowercase();
-    let addr = root.addr();
-
-    let is_pw = lower == "province_window";
-    let tab_offset = classify_province_tab_offset(&lower);
-    let is_drawer = is_province_drawer_name(&lower);
-    if !is_pw && tab_offset.is_none() && !is_drawer {
-        return;
-    }
-
+fn apply_province_docking_positions(m: &Memory, override_event: Option<(usize, bool)>) {
     let (active_offset, targets) = {
         let mut state = province_dock().lock().unwrap_or_else(|e| e.into_inner());
-        if is_pw {
-            state.province_window = Some((addr, shown));
-        } else if let Some(offset) = tab_offset {
-            state.tabs.insert(addr, (offset, shown));
-        } else if is_drawer && !state.drawers.contains_key(&addr) {
-            if let Ok([x, y]) = root.position().read_array(m) {
-                // Only record clean native base coordinates (unshifted drawers live in 440..=620).
-                if (440..=620).contains(&x) {
-                    state.drawers.insert(addr, DrawerState { base_x: x, base_y: y });
-                }
-            }
+        if state.drawers.is_empty() {
+            PROVINCE_DOCK_HAS_DRAWERS.store(false, Ordering::Release);
+            return;
         }
 
         // Prune dead province_window and check if Province tab (vs State tab) is visible.
         let pw_visible = match state.province_window {
             Some((pw_addr, pw_last)) => match GuiWindow::from_addr(pw_addr) {
                 Some(pw) if !pw.dead(m).unwrap_or(true) => {
-                    if pw_addr == addr && !shown {
+                    if override_event == Some((pw_addr, false)) {
                         false
                     } else {
                         pw.open(m).unwrap_or(pw_last)
@@ -2309,7 +2497,10 @@ fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) 
             if tw.dead(m).unwrap_or(true) {
                 return false;
             }
-            let open = if tab_addr == addr { shown } else { tw.open(m).unwrap_or(last_shown) };
+            let open = match override_event {
+                Some((ev_addr, ev_shown)) if ev_addr == tab_addr => ev_shown,
+                _ => tw.open(m).unwrap_or(last_shown),
+            };
             if pw_visible && open {
                 active = active.max(offset);
             }
@@ -2327,6 +2518,7 @@ fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) 
             drawers.push((dw, d));
             true
         });
+        PROVINCE_DOCK_HAS_DRAWERS.store(!state.drawers.is_empty(), Ordering::Release);
         (active, drawers)
     };
 
@@ -2344,6 +2536,56 @@ fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) 
     }
 }
 
+/// Reconciles Province View Column-3 drawer positions against live `GuiWindow::open`
+/// state of MT3 `scripted = yes` detail tabs (which EU4 may hide directly without
+/// calling `WINDOW_HIDE`). Called on input batches and frame seams with O(1) fast path.
+pub(crate) fn reconcile_province_docking(m: &Memory) {
+    if !PROVINCE_DOCK_HAS_DRAWERS.load(Ordering::Acquire) || !province_docking_active() || !crate::in_game(m) {
+        return;
+    }
+    if PROVINCE_DOCKING_NOW.swap(true, Ordering::Acquire) {
+        return;
+    }
+    apply_province_docking_positions(m, None);
+    PROVINCE_DOCKING_NOW.store(false, Ordering::Release);
+}
+
+fn on_window_visibility_changed_inner(m: &Memory, root: GuiWindow, shown: bool) {
+    if !root.is_class(m, classes::WINDOW).unwrap_or(false) {
+        return;
+    }
+    let Some(name) = read_window_name(m, root) else {
+        return;
+    };
+    let lower = name.to_ascii_lowercase();
+    let addr = root.addr();
+
+    let is_pw = lower == "province_window";
+    let tab_offset = classify_province_tab_offset(&lower);
+    let is_drawer = is_province_drawer_name(&lower);
+    if !is_pw && tab_offset.is_none() && !is_drawer {
+        return;
+    }
+
+    {
+        let mut state = province_dock().lock().unwrap_or_else(|e| e.into_inner());
+        if is_pw {
+            state.province_window = Some((addr, shown));
+        } else if let Some(offset) = tab_offset {
+            state.tabs.insert(addr, (offset, shown));
+        } else if is_drawer && !state.drawers.contains_key(&addr) {
+            if let Ok([x, y]) = root.position().read_array(m) {
+                // Only record clean native base coordinates (unshifted drawers live in 440..=620).
+                if (440..=620).contains(&x) {
+                    state.drawers.insert(addr, DrawerState { base_x: x, base_y: y });
+                    PROVINCE_DOCK_HAS_DRAWERS.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+    apply_province_docking_positions(m, Some((addr, shown)));
+}
+
 /// Retires a destroyed window from Province View docking state.
 pub(crate) fn retire_window(root: GuiWindow) {
     let Some(lock) = PROVINCE_DOCK.get() else {
@@ -2356,10 +2598,12 @@ pub(crate) fn retire_window(root: GuiWindow) {
     }
     state.tabs.remove(&addr);
     state.drawers.remove(&addr);
+    PROVINCE_DOCK_HAS_DRAWERS.store(!state.drawers.is_empty(), Ordering::Release);
 }
 
 /// Clears all tracked Province View docking pointers on session teardown.
 pub(crate) fn clear_window_docking() {
+    PROVINCE_DOCK_HAS_DRAWERS.store(false, Ordering::Release);
     if let Some(lock) = PROVINCE_DOCK.get() {
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.province_window = None;
@@ -2604,7 +2848,7 @@ guiTypes = {
         let out = transform_country_trade_view(sample);
         assert!(out.contains("name = \"total_power\" position = { x = 224 y = 8 } maxWidth = 54"), "{out}");
         assert!(out.contains("name = \"current_power\" position = { x = 278 y = 8 } maxWidth = 52"), "{out}");
-        assert!(out.contains("name = \"sort_total_power\" position = { x = 282 y = 1 }"), "{out}");
+        assert!(out.contains("name = \"sort_total_power\" position = { x = 283 y = 1 }"), "{out}");
     }
 
     #[test]
@@ -2692,30 +2936,101 @@ custom_window = {
 guiTypes = {
 	windowType = {
 		name = "provinceview"
+		OverlappingElementsBoxType = {
+			name = "modifiers"
+			position = { x = 25 y = -161 }
+			size = { x = 470 y = 35 }
+			spacing = 3
+		}
 		windowType = {
 			name = "province_window"
 			windowType = {
 				name = "province_tab1"
 				windowType = {
+					name = "province_tab1_pop"
+					instantTextBoxType = { name = "province_tab1_pop2_a" position = { x = 105 y = 101 } maxWidth = 90 format = center }
+				}
+				windowType = {
 					name = "province_tab1_pol"
 					instantTextBoxType = { name = "province_tab1_pol1_b" position = { x = 52 y = 40 } maxWidth = 60 }
 				}
 			}
-			windowType = { name = "provinceview_tab2_population" position = { x = -2 y = 44 } }
+			windowType = {
+				name = "provinceview_tab2_population"
+				position = { x = -2 y = 44 }
+				instantTextBoxType = { name = "tab2_sf_labor_1" position = { x = 39 y = 383 } maxWidth = 50 format = center }
+				windowType = {
+					name = "tab2_income"
+					instantTextBoxType = { name = "tab2_icome_sf" position = { x = 47 y = 0 } maxWidth = 100 format = left }
+				}
+			}
 			windowType = { name = "provinceview_tab3_industry" position = { x = 0 y = 44 } }
-			windowType = { name = "provinceview_tab5_military" position = { x = 0 y = 44 } }
-			windowType = { name = "provinceview_tab11_trade" position = { x = 0 y = 44 } }
+			windowType = {
+				name = "provinceview_tab4_state"
+				position = { x = 0 y = 44 }
+				instantTextBoxType = { name = "provinceview_tab4_state_peasants" position = { x = 22 y = 146 } maxWidth = 145 }
+			}
+			windowType = {
+				name = "provinceview_tab5_military"
+				position = { x = 0 y = 44 }
+				instantTextBoxType = { name = "provinceview_tab5_military_na_2" position = { x = 186 y = 124 } maxWidth = 143 }
+			}
+			windowType = {
+				name = "provinceview_tab11_trade"
+				position = { x = 0 y = 44 }
+				instantTextBoxType = { name = "provinceview_tab11_bought" position = { x = 29 y = 378 } maxWidth = 152 }
+				instantTextBoxType = { name = "provinceview_tab11_bought_q" position = { x = 183 y = 378 } maxWidth = 53 }
+			}
 		}
 	}
 }
 "#;
         assert_eq!(transform_provinceview_gui(pv, vp_small), pv);
         let pv_out = transform_provinceview_gui(pv, vp_uw);
-        assert!(pv_out.contains("name = \"provinceview_tab2_population\" position = { x = 514 y = 37 }"), "{pv_out}");
-        assert!(pv_out.contains("name = \"provinceview_tab3_industry\" position = { x = 516 y = 37 }"), "{pv_out}");
-        assert!(pv_out.contains("name = \"provinceview_tab5_military\" position = { x = 516 y = 44 }"), "{pv_out}");
-        assert!(pv_out.contains("name = \"provinceview_tab11_trade\" position = { x = 516 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("position = { x = 14 y = -161 }"), "{pv_out}");
+        assert!(pv_out.contains("size = { x = 492 y = 35 }"), "{pv_out}");
+        assert!(pv_out.contains("spacing = 2"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_pop2_a\" position = { x = 108 y = 101 } maxWidth = 82 format = right"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol1_b\" position = { x = 44 y = 40 } maxWidth = 76"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab2_population\"\n\t\t\t\tposition = { x = 552 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"tab2_sf_labor_1\" position = { x = 36 y = 383 } maxWidth = 54 format = right"), "{pv_out}");
+        assert!(pv_out.contains("name = \"tab2_icome_sf\" position = { x = 46 y = 0 } maxWidth = 68 format = right"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab3_industry\" position = { x = 554 y = 37 }"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab4_state_peasants\" position = { x = 19 y = 146 } maxWidth = 153"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab5_military_na_2\" position = { x = 184 y = 124 } maxWidth = 150"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab11_bought\" position = { x = 29 y = 378 } maxWidth = 136"), "{pv_out}");
+        assert!(pv_out.contains("name = \"provinceview_tab11_bought_q\" position = { x = 168 y = 378 } maxWidth = 68"), "{pv_out}");
+
+        // At gui_scale = 1.40 on 3440x1440 (`2457x1028`), dead-zone panels must shrink cleanly below _large to avoid bottom clipping.
+        let vp140 = Viewport { logical_w: 2457, logical_h: 1028, scale: 1.4, source: "test" };
+        assert_eq!(assess_gui_scale(vp140).tier, ScaleTier::Responsive);
+        let rel_spec = DEAD_ZONE_PANELS.iter().find(|s| s.gui_path.contains("religion")).copied().unwrap();
+        let rel_140 = r#"
+guiTypes = {
+	windowType = {
+		name = "countryreligionview"
+		iconType = {
+			name = "religionpanel_bg_bottom"
+			if_resolution = { min_height = 868 max_height = 1439 spriteType = "GFX_country_religion_view_bg_bottom_large" }
+			if_resolution = { min_height = 1440 spriteType = "GFX_country_religion_view_bg_bottom_huge" }
+		}
+		listboxType = {
+			name = "province_listbox"
+			if_resolution = { max_height = 1439 min_height = 900 size = { x = 530 y = 500 } }
+			if_resolution = { min_height = 1440 size = { x = 530 y = 780 } }
+		}
+		checkboxType = {
+			name = "show_subjects"
+			if_resolution = { max_height = 1439 min_height = 900 position = { x = 40 y = 885 } }
+			if_resolution = { min_height = 1440 position = { x = 40 y = 1190 } }
+		}
+	}
+}
+"#;
+        // avail_h = 1004, target_h = 874 (< large 940), bg_delta = 1284 - 874 = 410 -> listbox = 370, show_subjects = 780.
+        let rel_140_out = transform_dead_zone_panel(rel_spec.gui_path, rel_140, rel_spec, vp140, 24);
+        assert!(rel_140_out.contains("size = { x = 530 y = 370 }"), "{rel_140_out}");
+        assert!(rel_140_out.contains("position = { x = 40 y = 780 }"), "{rel_140_out}");
 
         let eco = r#"
 guiTypes = {

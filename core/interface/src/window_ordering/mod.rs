@@ -281,7 +281,11 @@ pub(crate) fn attach(
 /// Called at a frame seam and before/after individual native input walks.
 /// Never call from inside a show visitor, a GUI handler, or scene traversal.
 pub fn flush(m: &Memory) -> Result<()> {
-    live().flush(m, &mut LiveScene)
+    let res = live().flush(m, &mut LiveScene);
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() && crate::responsive_ui::province_docking_active() {
+        crate::responsive_ui::reconcile_province_docking(m);
+    }
+    res
 }
 
 /// Rebuilds the first scene's prepared `DRAW_LIST`, `HIT_LIST`, and `OWNER_LIST`
@@ -416,7 +420,11 @@ fn prepend_to_first_root_before(call: &mut Call) {
     }
 }
 fn batch_after(call: &mut Call) {
-    checked(live().batch_after(&call.memory(), call.faulted(), &mut LiveScene));
+    let m = call.memory();
+    checked(live().batch_after(&m, call.faulted(), &mut LiveScene));
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() && crate::responsive_ui::province_docking_active() {
+        crate::responsive_ui::reconcile_province_docking(&m);
+    }
 }
 
 pub fn points() -> Vec<Point> {
