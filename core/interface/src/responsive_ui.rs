@@ -1709,14 +1709,15 @@ fn transform_country_economy_view(text: &str) -> String {
                 push_xy_x_edit(b, base + o + 1, "size", 230, &mut edits);
             }
         }
-        // Separate overlapping total labels/values and widen `vic_36` `balance` (+32px).
+        // Separate overlapping total labels/values while preserving exact original
+        // right/left alignment edges, and widen `vic_36` `balance` (+32px).
         for (name, old_x, new_x, old_w, new_w) in [
-            ("incomes_total_text", 38, 26, 140, 104),
-            ("incomes_total", 143, 126, 100, 116),
-            ("expences_total_text", 283, 272, 140, 104),
-            ("expenses_total", 388, 370, 100, 116),
-            ("balance_title", 290, 282, 92, 74),
-            ("balance", 380, 350, 104, 136),
+            ("incomes_total_text", 38, 38, 140, 122),
+            ("incomes_total", 143, 133, 100, 110),
+            ("expences_total_text", 283, 283, 140, 122),
+            ("expenses_total", 388, 378, 100, 110),
+            ("balance_title", 290, 290, 92, 74),
+            ("balance", 380, 348, 104, 136),
             ("inflation_info", 190, 181, 77, 96),
             ("war_exhaustion", 80, 72, 64, 80),
             ("development_base", 194, 185, 66, 84),
@@ -1724,7 +1725,9 @@ fn transform_country_economy_view(text: &str) -> String {
             if let Some((o, c)) = find_named_block(win_body, "instantTextBoxType", name) {
                 let b = &win_body[o + 1..c];
                 if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == old_x) && extract_int_in_block(b, "maxWidth") == Some(old_w) {
-                    push_xy_x_edit(b, base + o + 1, "position", new_x, &mut edits);
+                    if new_x != old_x {
+                        push_xy_x_edit(b, base + o + 1, "position", new_x, &mut edits);
+                    }
                     push_int_prop_edit(b, base + o + 1, "maxWidth", new_w, &mut edits);
                 }
             }
@@ -1741,9 +1744,9 @@ fn transform_country_economy_view(text: &str) -> String {
         }
         if let Some((o, c)) = find_named_block(win_body, "instantTextBoxType", "value") {
             let b = &win_body[o + 1..c];
-            // Keep right edge near 226 while giving +34px headroom for late-game ducats.
+            // Preserve exact original right edge (`170 + 54 == 136 + 88 == 224`).
             if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 170) && extract_int_in_block(b, "maxWidth") == Some(54) {
-                push_xy_x_edit(b, base + o + 1, "position", 138, &mut edits);
+                push_xy_x_edit(b, base + o + 1, "position", 136, &mut edits);
                 push_int_prop_edit(b, base + o + 1, "maxWidth", 88, &mut edits);
             }
         }
@@ -2023,8 +2026,10 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         }
     }
 
-    // Widen the 3 cramped 60px politics value boxes in `province_tab1_pol`
-    // while preserving their horizontal center (`52 + 60/2 == 44 + 76/2 == 82`).
+    // Widen cramped boxes in `province_tab1_pol`:
+    // - 3 left politics value boxes (`60 -> 76px`, center preserved at `82`),
+    // - 4 estate loyalty+power rows `province_tab1_pol5_1..4` (`120 -> 142px`,
+    //   eliminating `52.34%` -> `5 ...` truncation).
     if let Some((pol_o, pol_c)) = find_named_block(pw_body, "windowType", "province_tab1_pol") {
         let pol_body = &pw_body[pol_o + 1..pol_c];
         let pol_base = pw_base + pol_o + 1;
@@ -2036,6 +2041,59 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
                     push_int_prop_edit(b, pol_base + o + 1, "maxWidth", 76, &mut edits);
                     fields_refined += 1;
                 }
+            }
+        }
+        for name in ["province_tab1_pol5_1", "province_tab1_pol5_2", "province_tab1_pol5_3", "province_tab1_pol5_4"] {
+            if let Some((o, c)) = find_named_block(pol_body, "instantTextBoxType", name) {
+                let b = &pol_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 132) && extract_int_in_block(b, "maxWidth") == Some(120) {
+                    push_xy_x_edit(b, pol_base + o + 1, "position", 129, &mut edits);
+                    push_int_prop_edit(b, pol_base + o + 1, "maxWidth", 142, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Widen tax rows in `province_tab1_eco` (`145 -> 154px`, clear of `tradevalue` at 333).
+    if let Some((eco_o, eco_c)) = find_named_block(pw_body, "windowType", "province_tab1_eco") {
+        let eco_body = &pw_body[eco_o + 1..eco_c];
+        let eco_base = pw_base + eco_o + 1;
+        for name in ["province_tab1_eco8", "province_tab1_eco9", "province_tab1_eco10", "province_tab1_eco11"] {
+            if let Some((o, c)) = find_named_block(eco_body, "instantTextBoxType", name) {
+                let b = &eco_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 180) && extract_int_in_block(b, "maxWidth") == Some(145) {
+                    push_xy_x_edit(b, eco_base + o + 1, "position", 177, &mut edits);
+                    push_int_prop_edit(b, eco_base + o + 1, "maxWidth", 154, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+
+    // Widen `province_tab1_mil` (`潜在值` / `目标额` `140 -> 160px`, flush at `x = 28`)
+    // plus `manpower_value` / `sailor_value` (`64 -> 78px`) to prevent `...` truncation.
+    if let Some((mil_o, mil_c)) = find_named_block(pw_body, "windowType", "province_tab1_mil") {
+        let mil_body = &pw_body[mil_o + 1..mil_c];
+        let mil_base = pw_base + mil_o + 1;
+        for name in ["province_tab1_mil1", "province_tab1_mil2"] {
+            if let Some((o, c)) = find_named_block(mil_body, "instantTextBoxType", name) {
+                let b = &mil_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 29) && extract_int_in_block(b, "maxWidth") == Some(140) {
+                    push_xy_x_edit(b, mil_base + o + 1, "position", 28, &mut edits);
+                    push_int_prop_edit(b, mil_base + o + 1, "maxWidth", 160, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
+    }
+    for name in ["manpower_value", "sailor_value"] {
+        if let Some((o, c)) = find_named_block(pw_body, "instantTextBoxType", name) {
+            let b = &pw_body[o + 1..c];
+            if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 102) && extract_int_in_block(b, "maxWidth") == Some(64) {
+                push_xy_x_edit(b, pw_base + o + 1, "position", 92, &mut edits);
+                push_int_prop_edit(b, pw_base + o + 1, "maxWidth", 78, &mut edits);
+                fields_refined += 1;
             }
         }
     }
@@ -2167,7 +2225,8 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         }
     }
 
-    // Widen `provinceview_tab5_military` middle manpower column (143 -> 150px).
+    // Widen `provinceview_tab5_military` middle manpower column (143 -> 150px)
+    // and bottom-left naval manpower box (140 -> 220px).
     if let Some((t5_o, t5_c)) = find_named_block(pw_body, "windowType", "provinceview_tab5_military") {
         let t5_body = &pw_body[t5_o + 1..t5_c];
         let t5_base = pw_base + t5_o + 1;
@@ -2184,6 +2243,13 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
                     push_int_prop_edit(b, t5_base + o + 1, "maxWidth", 150, &mut edits);
                     fields_refined += 1;
                 }
+            }
+        }
+        if let Some((o, c)) = find_named_block(t5_body, "instantTextBoxType", "provinceview_tab5_military_navy") {
+            let b = &t5_body[o + 1..c];
+            if extract_int_in_block(b, "maxWidth") == Some(140) {
+                push_int_prop_edit(b, t5_base + o + 1, "maxWidth", 220, &mut edits);
+                fields_refined += 1;
             }
         }
     }
@@ -2362,12 +2428,27 @@ fn scale_atlas_subtree(text: &str, open: usize, close: usize, scale: f32, edits:
                                     scale_direct_window_xy(body, base, scale, edits);
                                     scaled += 1 + scale_atlas_subtree(text, j, wc, scale, edits);
                                 } else if is_sprite {
-                                    scale_xy_prop(body, base, "position", scale, edits);
-                                    scale_xy_prop(body, base, "size", scale, edits);
-                                    if let Some((s, e, cur_scale)) = find_float_span_in_block(body, "scale") {
-                                        edits.push((base + s, base + e, format!("{:.3}", cur_scale * scale)));
+                                    if extract_quoted_value(body, "name").is_some_and(|(_, _, n)| n.eq_ignore_ascii_case("mtui_atlas_bg")) {
+                                        // EU4 ignores `scale` on a `windowType`'s `backGround` button.
+                                        // Swap `mtui_atlas_bg` to a tiled transparent hit/drag surface
+                                        // and draw `GFX_mtui_atlas_bg` via a scaled `iconType` right after it.
+                                        let bg_btn = concat!(
+                                            "guiButtonType = { name = \"mtui_atlas_bg\" quadTextureSprite = \"GFX_event_bg_transparency\" ",
+                                            "position = { x = 0 y = 0 } Orientation = \"UPPER_LEFT\" }",
+                                        );
+                                        let bg_head = concat!(
+                                            "iconType = { name = \"mtui_atlas_bg_scaled\" spriteType = \"GFX_mtui_atlas_bg\" ",
+                                            "position = { x = 0 y = 0 } Orientation = \"UPPER_LEFT\" scale = ",
+                                        );
+                                        edits.push((start, wc + 1, format!("{bg_btn}\n\t\t\t\t{bg_head}{scale:.3} alwaystransparent = yes }}")));
                                     } else {
-                                        edits.push((wc, wc, format!(" scale = {scale:.3} ")));
+                                        scale_xy_prop(body, base, "position", scale, edits);
+                                        scale_xy_prop(body, base, "size", scale, edits);
+                                        if let Some((s, e, cur_scale)) = find_float_span_in_block(body, "scale") {
+                                            edits.push((base + s, base + e, format!("{:.3}", cur_scale * scale)));
+                                        } else {
+                                            edits.push((wc, wc, format!(" scale = {scale:.3} ")));
+                                        }
                                     }
                                     scaled += 1;
                                 } else {
@@ -3355,6 +3436,8 @@ guiTypes = {
         let vp140 = Viewport { logical_w: 2457, logical_h: 1028, scale: 1.4, source: "test" };
         let atlas_big = transform_topbar_atlas(atlas, vp140, true);
         assert!(atlas_big.contains("size = { x = 1304 y = 898 }"), "{atlas_big}");
+        assert!(atlas_big.contains("quadTextureSprite = \"GFX_event_bg_transparency\""), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"mtui_atlas_bg_scaled\" spriteType = \"GFX_mtui_atlas_bg\""), "{atlas_big}");
         assert!(atlas_big.contains("scale = 1.235"), "{atlas_big}");
         assert!(atlas_big.contains("scale = 1.359"), "{atlas_big}");
         assert!(atlas_big.contains("maxWidth = 128"), "{atlas_big}");
@@ -3406,7 +3489,17 @@ guiTypes = {
 				windowType = {
 					name = "province_tab1_pol"
 					instantTextBoxType = { name = "province_tab1_pol1_b" position = { x = 52 y = 40 } maxWidth = 60 }
+					instantTextBoxType = { name = "province_tab1_pol5_2" position = { x = 132 y = 80 } maxWidth = 120 }
 				}
+				windowType = {
+					name = "province_tab1_eco"
+					instantTextBoxType = { name = "province_tab1_eco8" position = { x = 180 y = 36 } maxWidth = 145 }
+				}
+				windowType = {
+					name = "province_tab1_mil"
+					instantTextBoxType = { name = "province_tab1_mil1" position = { x = 29 y = 80 } maxWidth = 140 }
+				}
+				instantTextBoxType = { name = "manpower_value" position = { x = 102 y = 694 } maxWidth = 64 }
 			}
 			windowType = {
 				name = "provinceview_tab2_population"
@@ -3469,6 +3562,10 @@ guiTypes = {
         assert!(pv_out.contains("position = { x = -1 y = 0 } scale = 0.43"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pop2_a\" position = { x = 102 y = 101 } maxWidth = 88 format = right"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol1_b\" position = { x = 44 y = 40 } maxWidth = 76"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_pol5_2\" position = { x = 129 y = 80 } maxWidth = 142"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco8\" position = { x = 177 y = 36 } maxWidth = 154"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_mil1\" position = { x = 28 y = 80 } maxWidth = 160"), "{pv_out}");
+        assert!(pv_out.contains("name = \"manpower_value\" position = { x = 92 y = 694 } maxWidth = 78"), "{pv_out}");
         assert!(pv_out.contains("name = \"provinceview_tab2_population\"\n\t\t\t\tposition = { x = 552 y = 37 }"), "{pv_out}");
         assert!(pv_out.contains("name = \"tab2_sf_1\" position = { x = 12 y = 100 } maxWidth = 78"), "{pv_out}");
         assert!(pv_out.contains("name = \"tab2_sf_labor_1\" position = { x = 36 y = 383 } maxWidth = 54 format = right"), "{pv_out}");
@@ -3526,6 +3623,8 @@ guiTypes = {
 	windowType = {
 		name = "countryeconomyview"
 		listboxType = { name = "incomes_listbox" size = { x = 180 y = 300 } }
+		instantTextBoxType = { name = "incomes_total_text" position = { x = 38 y = 373 } maxWidth = 140 }
+		instantTextBoxType = { name = "balance_title" position = { x = 290 y = 445 } maxWidth = 92 }
 		instantTextBoxType = { name = "balance" position = { x = 380 y = 441 } maxWidth = 104 }
 	}
 	windowType = {
@@ -3537,8 +3636,10 @@ guiTypes = {
 "#;
         let eco_out = transform_country_economy_view(eco);
         assert!(eco_out.contains("size = { x = 230 y = 300 }"), "{eco_out}");
-        assert!(eco_out.contains("position = { x = 350 y = 441 } maxWidth = 136"), "{eco_out}");
-        assert!(eco_out.contains("position = { x = 138 y = -1 } maxWidth = 88"), "{eco_out}");
+        assert!(eco_out.contains("name = \"incomes_total_text\" position = { x = 38 y = 373 } maxWidth = 122"), "{eco_out}");
+        assert!(eco_out.contains("name = \"balance_title\" position = { x = 290 y = 445 } maxWidth = 74"), "{eco_out}");
+        assert!(eco_out.contains("position = { x = 348 y = 441 } maxWidth = 136"), "{eco_out}");
+        assert!(eco_out.contains("position = { x = 136 y = -1 } maxWidth = 88"), "{eco_out}");
     }
 
     #[test]
