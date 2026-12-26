@@ -840,6 +840,40 @@ pub fn plan(plan: &mut Plan) {
                 edit: Arc::new(move |_path, text| Ok(transform_country_economy_view(text))),
             },
         );
+        plan.add(
+            &physfs::normalize("interface/core.gui"),
+            Addition::DynamicEdit {
+                what: "MT3 wide table tooltip width expansion",
+                edit: Arc::new(move |_path, text| Ok(transform_core_tooltip(text))),
+            },
+        );
+        plan.add(
+            &physfs::normalize("localisation/SYS-Disp_Pop_l_english.yml"),
+            Addition::DynamicEdit {
+                what: "MT3-CN population tooltip 6-column table alignment",
+                edit: Arc::new(move |_path, text| Ok(transform_disp_pop_loc(text))),
+            },
+        );
+        plan.add(
+            &physfs::normalize("localisation/000_Province_View_l_english.yml"),
+            Addition::DynamicEdit {
+                what: "MT3-CN province tax row spacer alignment",
+                edit: Arc::new(move |_path, text| Ok(transform_province_view_loc(text))),
+            },
+        );
+    }
+
+    if cfg.expand_panels {
+        plan.add(
+            &physfs::normalize("interface/mtui_atlas_budget.gfx"),
+            Addition::DynamicEdit {
+                what: "MT3 Atlas budget button sprite scaling support",
+                edit: Arc::new(move |_path, text| {
+                    let vp = resolve_viewport(cfg);
+                    Ok(transform_atlas_budget_gfx(text, vp))
+                }),
+            },
+        );
     }
 
     if cfg.expand_panels || cfg.clamp_popups {
@@ -1966,18 +2000,19 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
 
     let mut fields_refined = 0usize;
 
-    // Expand upper province modifier/buff strip inside `provinceview` and make
-    // `province_modifier_item` slightly more compact (`25x25`, crisp `35px` phys
-    // at `gui_scale=1.40`) so ~19 buff icons fit side-by-side without overlapping.
+    // Keep upper province modifier/buff strip strictly inside the gold frame
+    // (`x = 22..496`, width `474`) with compact `25x25` icons (`35px` phys at
+    // `gui_scale=1.40`) so 18 buffs fit side-by-side and `OverlappingElementsBoxType`
+    // auto-compresses cleanly beyond 18 without spilling past either border.
     if let Some((pv_o, pv_c)) = find_named_block(text, "windowType", "provinceview") {
         let pv_body = &text[pv_o + 1..pv_c];
         if let Some((mo, mc)) = find_named_block(pv_body, "OverlappingElementsBoxType", "modifiers") {
             let mb = &pv_body[mo + 1..mc];
             let mbase = pv_o + 1 + mo + 1;
             if find_xy_pair(mb, "position").is_some_and(|(_, _, x, _)| x == 25) && find_xy_pair(mb, "size").is_some_and(|(_, _, x, _)| x == 470) {
-                push_xy_x_edit(mb, mbase, "position", 14, &mut edits);
+                push_xy_x_edit(mb, mbase, "position", 22, &mut edits);
                 push_xy_y_edit(mb, mbase, "position", -159, &mut edits);
-                push_xy_x_edit(mb, mbase, "size", 492, &mut edits);
+                push_xy_x_edit(mb, mbase, "size", 474, &mut edits);
                 push_int_prop_edit(mb, mbase, "spacing", 1, &mut edits);
                 fields_refined += 1;
             }
@@ -2055,10 +2090,21 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         }
     }
 
-    // Widen tax rows in `province_tab1_eco` (`145 -> 154px`, clear of `tradevalue` at 333).
+    // Align left resource/industry totals in `province_tab1_eco` to identical center
+    // (`41..175`, clear of the vertical divider) and widen tax rows (`145 -> 154px`).
     if let Some((eco_o, eco_c)) = find_named_block(pw_body, "windowType", "province_tab1_eco") {
         let eco_body = &pw_body[eco_o + 1..eco_c];
         let eco_base = pw_base + eco_o + 1;
+        for (name, old_x) in [("province_tab1_eco_total_resource", 44), ("province_tab1_eco_total_industry", 48)] {
+            if let Some((o, c)) = find_named_block(eco_body, "instantTextBoxType", name) {
+                let b = &eco_body[o + 1..c];
+                if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == old_x) && extract_int_in_block(b, "maxWidth") == Some(140) {
+                    push_xy_x_edit(b, eco_base + o + 1, "position", 41, &mut edits);
+                    push_int_prop_edit(b, eco_base + o + 1, "maxWidth", 134, &mut edits);
+                    fields_refined += 1;
+                }
+            }
+        }
         for name in ["province_tab1_eco8", "province_tab1_eco9", "province_tab1_eco10", "province_tab1_eco11"] {
             if let Some((o, c)) = find_named_block(eco_body, "instantTextBoxType", name) {
                 let b = &eco_body[o + 1..c];
@@ -2072,7 +2118,8 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
     }
 
     // Widen `province_tab1_mil` (`潜在值` / `目标额` `140 -> 160px`, flush at `x = 28`)
-    // plus `manpower_value` / `sailor_value` (`64 -> 78px`) to prevent `...` truncation.
+    // plus `manpower_value` / `sailor_value` (`64 -> 78px`, right edge `164` aligned
+    // flush with `目标额` / `潜在值` values).
     if let Some((mil_o, mil_c)) = find_named_block(pw_body, "windowType", "province_tab1_mil") {
         let mil_body = &pw_body[mil_o + 1..mil_c];
         let mil_base = pw_base + mil_o + 1;
@@ -2091,7 +2138,7 @@ fn transform_provinceview_gui(text: &str, vp: Viewport) -> String {
         if let Some((o, c)) = find_named_block(pw_body, "instantTextBoxType", name) {
             let b = &pw_body[o + 1..c];
             if find_xy_pair(b, "position").is_some_and(|(_, _, x, _)| x == 102) && extract_int_in_block(b, "maxWidth") == Some(64) {
-                push_xy_x_edit(b, pw_base + o + 1, "position", 92, &mut edits);
+                push_xy_x_edit(b, pw_base + o + 1, "position", 86, &mut edits);
                 push_int_prop_edit(b, pw_base + o + 1, "maxWidth", 78, &mut edits);
                 fields_refined += 1;
             }
@@ -2452,7 +2499,28 @@ fn scale_atlas_subtree(text: &str, open: usize, close: usize, scale: f32, edits:
                                     }
                                     scaled += 1;
                                 } else {
-                                    scale_xy_prop(body, base, "position", scale, edits);
+                                    // Preserve exact horizontal alignment when adding +4px safety
+                                    // headroom to `maxWidth` (`centre` -> -2px, `right` -> -4px),
+                                    // and center Atlas tax pill values over their `x=496` gold pills.
+                                    let is_tax_val = extract_quoted_value(body, "name")
+                                        .is_some_and(|(_, _, n)| matches!(n, "mtui_at_b_tx_adm_v" | "mtui_at_b_tx_dip_v" | "mtui_at_b_tx_mil_v"));
+                                    let fmt = extract_ident_in_block(body, "format");
+                                    let x_adj = match fmt {
+                                        Some(f) if f.eq_ignore_ascii_case("centre") || f.eq_ignore_ascii_case("center") => -2,
+                                        Some(f) if f.eq_ignore_ascii_case("right") => -4,
+                                        _ => 0,
+                                    };
+                                    if let Some((_, _, x, y)) = find_xy_pair(body, "position") {
+                                        let base_x = if is_tax_val && x == 500 { 496 } else { x };
+                                        let nx = (base_x as f32 * scale).round() as i32 + x_adj;
+                                        let ny = (y as f32 * scale).round() as i32;
+                                        if nx != x {
+                                            push_xy_x_edit(body, base, "position", nx, edits);
+                                        }
+                                        if ny != y {
+                                            push_xy_y_edit(body, base, "position", ny, edits);
+                                        }
+                                    }
                                     if let Some(mw) = extract_int_in_block(body, "maxWidth") {
                                         let nw = (mw as f32 * scale).round() as i32 + 4;
                                         push_int_prop_edit(body, base, "maxWidth", nw, edits);
@@ -2589,6 +2657,175 @@ fn transform_topbar_atlas(text: &str, vp: Viewport, expand_panels: bool) -> Stri
         log!("responsive_ui: topbar.gui clamped mtui_atlas_window y -> {min_pos_y} for logical_h={}", vp.logical_h);
     }
     apply_byte_edits(text, edits)
+}
+
+fn extract_ident_in_block<'a>(block_body: &'a str, prop: &str) -> Option<&'a str> {
+    let lower = block_body.to_ascii_lowercase();
+    let klower = prop.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut off = 0;
+    while let Some(pos) = lower[off..].find(&klower) {
+        let abs = off + pos;
+        off = abs + klower.len();
+        let prev_ok = abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let line_start = block_body[..abs].rfind('\n').map_or(0, |p| p + 1);
+        if !prev_ok || block_body[line_start..abs].contains('#') {
+            continue;
+        }
+        let mut j = off;
+        while j < block_body.len() && block_body.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < block_body.len() && block_body.as_bytes()[j] == b'=' {
+            j += 1;
+            while j < block_body.len() && block_body.as_bytes()[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let start = j;
+            while j < block_body.len() && (block_body.as_bytes()[j].is_ascii_alphanumeric() || block_body.as_bytes()[j] == b'_') {
+                j += 1;
+            }
+            if j > start {
+                return Some(&block_body[start..j]);
+            }
+        }
+    }
+    None
+}
+
+/// Converts `textSpriteType` entries in `mtui_atlas_budget.gfx` to `spriteType`
+/// when Atlas scaling is active. EU4 ignores `scale = ...` on `textSpriteType`,
+/// leaving budget pills/buttons at 1× while their `spriteType` highlights,
+/// checkmarks, and value overlays scale to `1.18×..1.32×`.
+fn transform_atlas_budget_gfx(text: &str, vp: Viewport) -> String {
+    if vp.logical_w < PROVINCE_MULTICOL_MIN_W || vp.logical_h < PROVINCE_MULTICOL_MIN_H {
+        return text.to_string();
+    }
+    let count = text.matches("textSpriteType = {").count();
+    if count == 0 {
+        return text.to_string();
+    }
+    log!("responsive_ui: mtui_atlas_budget.gfx converted {count} textSpriteType(s) -> spriteType for scaled Atlas");
+    text.replace("textSpriteType = {", "spriteType = {")
+}
+
+/// Widens MT3's `ToolTip` box in `core.gui` (`maxWidth = 580 -> 720`) so wide
+/// 6-column population/trade/production tooltip tables never wrap Column 6.
+fn transform_core_tooltip(text: &str) -> String {
+    let Some((o, c)) = find_named_block(text, "textBoxType", "ToolTip") else {
+        return text.to_string();
+    };
+    let body = &text[o + 1..c];
+    if extract_int_in_block(body, "maxWidth") != Some(580) {
+        return text.to_string();
+    }
+    let mut edits = Vec::new();
+    push_int_prop_edit(body, o + 1, "maxWidth", 720, &mut edits);
+    if !edits.is_empty() {
+        log!("responsive_ui: core.gui widened ToolTip maxWidth 580 -> 720 for wide MT3 tables");
+    }
+    apply_byte_edits(text, edits)
+}
+
+/// Restores MT3's exact 6-column inter-column spacing in MT3-CN's
+/// `SYS-Disp_Pop_l_english.yml` (which used 4–7 spaces tuned for narrow legacy
+/// bitmap spaces, overflowing Harmony's proportional TTF font).
+fn transform_disp_pop_loc(text: &str) -> String {
+    if !text.contains('\x10') {
+        return text.to_string();
+    }
+    const POP0_KEYS: &[&str] = &[
+        "Disp_Pop0_PopTotal:",
+        "Disp_Pop0_PopRatio:",
+        "Disp_Pop0_PopBirth:",
+        "Disp_Pop0_PopIn:",
+        "Disp_Pop0_PopOut:",
+        "Disp_Pop0_Promoted:",
+        "Disp_Pop0_Demoted:",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut changed = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed = raw_line.trim_start();
+        let line = if let Some(key) = POP0_KEYS.iter().copied().find(|k| trimmed.starts_with(k)) {
+            let sep = if key == "Disp_Pop0_PopRatio:" { "   £3px£" } else { "  " };
+            let fixed = normalize_bracket_gaps(raw_line, sep);
+            if fixed != raw_line {
+                changed += 1;
+            }
+            fixed
+        } else if trimmed.starts_with("Disp_Pop1_") {
+            let fixed = raw_line.replace("§! £7px£§", "§!  §").replace("§! £21px£§", "§!   £3px£§");
+            if fixed != raw_line {
+                changed += 1;
+            }
+            fixed
+        } else {
+            raw_line.to_string()
+        };
+        out.push_str(&line);
+    }
+    if changed > 0 {
+        log!("responsive_ui: SYS-Disp_Pop_l_english.yml aligned {changed} 6-column population tooltip row(s)");
+    }
+    out
+}
+
+/// Replaces inter-column gaps `]...[` inside a single MT3 localisation row with
+/// `replacement_gap`, preserving the row label prefix and trailing suffix.
+fn normalize_bracket_gaps(line: &str, replacement_gap: &str) -> String {
+    let Some(first_open) = line.find('[') else {
+        return line.to_string();
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut pos = first_open;
+    out.push_str(&line[..pos]);
+    while let Some(rel_close) = line[pos..].find(']') {
+        let close_end = pos + rel_close + 1;
+        out.push_str(&line[pos..close_end]);
+        if let Some(rel_next) = line[close_end..].find('[') {
+            let next_open = close_end + rel_next;
+            let gap = &line[close_end..next_open];
+            if gap.contains("   ") || gap.contains("£1px£") {
+                out.push_str(replacement_gap);
+            } else {
+                out.push_str(gap);
+            }
+            pos = next_open;
+        } else {
+            out.push_str(&line[close_end..]);
+            return out;
+        }
+    }
+    out.push_str(&line[pos..]);
+    out
+}
+
+/// Aligns MT3-CN's `province_tab1_eco10` (`包税额`) and `province_tab1_eco11`
+/// (`贪腐`) spacer tokens with `province_tab1_eco8`/`eco9` (`间接税`/`直接税`).
+fn transform_province_view_loc(text: &str) -> String {
+    if !text.contains('\x10') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut changed = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed = raw_line.trim_start();
+        let line = if trimmed.starts_with("province_tab1_eco10:") && raw_line.contains("    £2px£") {
+            changed += 1;
+            raw_line.replace("    £2px£", "£20px£")
+        } else if trimmed.starts_with("province_tab1_eco11:") && raw_line.contains("    £18px£") {
+            changed += 1;
+            raw_line.replace("    £18px£", "£37px£")
+        } else {
+            raw_line.to_string()
+        };
+        out.push_str(&line);
+    }
+    if changed > 0 {
+        log!("responsive_ui: 000_Province_View_l_english.yml aligned {changed} province tax row spacer(s)");
+    }
+    out
 }
 
 /// Fast byte prefilter for `Plan::add_to_every` before decoding `.gui` files.
@@ -3426,7 +3663,8 @@ guiTypes = {
 		size = { x = 1056 y = 727 }
 		guiButtonType = { name = "mtui_atlas_bg" position = { x = 0 y = 0 } }
 		iconType = { name = "ring" position = { x = 80 y = 31 } scale = 1.1 }
-		instantTextBoxType = { name = "lbl" position = { x = 44 y = 90 } maxWidth = 100 maxHeight = 20 }
+		instantTextBoxType = { name = "lbl" position = { x = 44 y = 90 } maxWidth = 100 maxHeight = 20 format = centre }
+		instantTextBoxType = { name = "mtui_at_b_tx_adm_v" position = { x = 500 y = 378 } maxWidth = 58 maxHeight = 20 format = centre }
 	}
 }
 "#;
@@ -3440,10 +3678,34 @@ guiTypes = {
         assert!(atlas_big.contains("name = \"mtui_atlas_bg_scaled\" spriteType = \"GFX_mtui_atlas_bg\""), "{atlas_big}");
         assert!(atlas_big.contains("scale = 1.235"), "{atlas_big}");
         assert!(atlas_big.contains("scale = 1.359"), "{atlas_big}");
-        assert!(atlas_big.contains("maxWidth = 128"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"lbl\" position = { x = 52 y = 111 } maxWidth = 128"), "{atlas_big}");
+        assert!(atlas_big.contains("name = \"mtui_at_b_tx_adm_v\" position = { x = 611 y = 467 } maxWidth = 76"), "{atlas_big}");
         // At 860 logical height, Atlas top would be 66 < 112 -> clamped to -318.
         let vp860 = Viewport { logical_w: 1528, logical_h: 860, scale: 1.67, source: "test" };
         assert!(transform_topbar_atlas(atlas, vp860, true).contains("y = -318"));
+
+        let bud_gfx = "spriteTypes = { textSpriteType = { name = \"GFX_mtui_atlas_bud_pill_46x22\" } }";
+        assert_eq!(transform_atlas_budget_gfx(bud_gfx, vp860), bud_gfx);
+        assert!(transform_atlas_budget_gfx(bud_gfx, vp140).contains("spriteType = { name = \"GFX_mtui_atlas_bud_pill_46x22\" }"));
+
+        let core_gui = "guiTypes = { textBoxType = { name = \"ToolTip\" maxWidth = 580 maxHeight = 300 } }";
+        assert!(transform_core_tooltip(core_gui).contains("maxWidth = 720"));
+
+        let disp_pop = concat!(
+            " \x10Disp\n",
+            " Disp_Pop0_PopTotal: \"t [GV_SF_Total]    [GV_RE_Total]     [GV_NM_Total]\\n\"\n",
+            " Disp_Pop0_PopRatio: \"r [GV_SF_Ratio]      [GV_RE_Ratio]       [GV_NM_Ratio]\\n\"\n",
+            " Disp_Pop1_Wealth: \"w §v[a]§! £7px£§v[b]§!\\n\"\n",
+        );
+        let disp_out = transform_disp_pop_loc(disp_pop);
+        assert!(disp_out.contains("[GV_SF_Total]  [GV_RE_Total]  [GV_NM_Total]"), "{disp_out}");
+        assert!(disp_out.contains("[GV_SF_Ratio]   £3px£[GV_RE_Ratio]   £3px£[GV_NM_Ratio]"), "{disp_out}");
+        assert!(disp_out.contains("§v[a]§!  §v[b]§!"), "{disp_out}");
+
+        let pv_loc = " province_tab1_eco10: \"\x10a    £2px£§R[x]§!\"\n province_tab1_eco11: \"\x10b    £18px£§R[y]§!\"\n";
+        let pv_loc_out = transform_province_view_loc(pv_loc);
+        assert!(pv_loc_out.contains("£20px£§R[x]§!"), "{pv_loc_out}");
+        assert!(pv_loc_out.contains("£37px£§R[y]§!"), "{pv_loc_out}");
     }
 
     #[test]
@@ -3493,6 +3755,8 @@ guiTypes = {
 				}
 				windowType = {
 					name = "province_tab1_eco"
+					instantTextBoxType = { name = "province_tab1_eco_total_resource" position = { x = 44 y = 37 } maxWidth = 140 }
+					instantTextBoxType = { name = "province_tab1_eco_total_industry" position = { x = 48 y = 77 } maxWidth = 140 }
 					instantTextBoxType = { name = "province_tab1_eco8" position = { x = 180 y = 36 } maxWidth = 145 }
 				}
 				windowType = {
@@ -3554,8 +3818,8 @@ guiTypes = {
 "#;
         assert_eq!(transform_provinceview_gui(pv, vp_small), pv);
         let pv_out = transform_provinceview_gui(pv, vp_uw);
-        assert!(pv_out.contains("position = { x = 14 y = -159 }"), "{pv_out}");
-        assert!(pv_out.contains("size = { x = 492 y = 35 }"), "{pv_out}");
+        assert!(pv_out.contains("position = { x = 22 y = -159 }"), "{pv_out}");
+        assert!(pv_out.contains("size = { x = 474 y = 35 }"), "{pv_out}");
         assert!(pv_out.contains("spacing = 1"), "{pv_out}");
         assert!(pv_out.contains("size = { x = 25 y = 25 }"), "{pv_out}");
         assert!(pv_out.contains("scale = 0.85"), "{pv_out}");
@@ -3563,9 +3827,11 @@ guiTypes = {
         assert!(pv_out.contains("name = \"province_tab1_pop2_a\" position = { x = 102 y = 101 } maxWidth = 88 format = right"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol1_b\" position = { x = 44 y = 40 } maxWidth = 76"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_pol5_2\" position = { x = 129 y = 80 } maxWidth = 142"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco_total_resource\" position = { x = 41 y = 37 } maxWidth = 134"), "{pv_out}");
+        assert!(pv_out.contains("name = \"province_tab1_eco_total_industry\" position = { x = 41 y = 77 } maxWidth = 134"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_eco8\" position = { x = 177 y = 36 } maxWidth = 154"), "{pv_out}");
         assert!(pv_out.contains("name = \"province_tab1_mil1\" position = { x = 28 y = 80 } maxWidth = 160"), "{pv_out}");
-        assert!(pv_out.contains("name = \"manpower_value\" position = { x = 92 y = 694 } maxWidth = 78"), "{pv_out}");
+        assert!(pv_out.contains("name = \"manpower_value\" position = { x = 86 y = 694 } maxWidth = 78"), "{pv_out}");
         assert!(pv_out.contains("name = \"provinceview_tab2_population\"\n\t\t\t\tposition = { x = 552 y = 37 }"), "{pv_out}");
         assert!(pv_out.contains("name = \"tab2_sf_1\" position = { x = 12 y = 100 } maxWidth = 78"), "{pv_out}");
         assert!(pv_out.contains("name = \"tab2_sf_labor_1\" position = { x = 36 y = 383 } maxWidth = 54 format = right"), "{pv_out}");
